@@ -4,6 +4,8 @@ import { ScoreDisplay, ComboDisplay, HealthBar } from './HUD';
 
 export interface CutFeedback {
   label: string;
+  detail?: string;
+  tone?: 'good' | 'timing' | 'bad';
   at: number;
 }
 
@@ -13,25 +15,33 @@ interface GameHUDProps {
 }
 
 const CutFeedbackBanner: React.FC<{ cutFeedbackRef: React.MutableRefObject<CutFeedback | null> }> = ({ cutFeedbackRef }) => {
-  const [label, setLabel] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<CutFeedback | null>(null);
 
   useEffect(() => {
     const i = setInterval(() => {
       const fb = cutFeedbackRef.current;
-      if (fb && performance.now() - fb.at < 500) {
-        setLabel(fb.label);
+      if (fb && performance.now() - fb.at < 550) {
+        setFeedback(fb);
       } else {
-        setLabel(null);
+        setFeedback(null);
       }
     }, 60);
     return () => clearInterval(i);
   }, [cutFeedbackRef]);
 
-  if (!label) return null;
+  if (!feedback) return null;
+
+  const toneStyle =
+    feedback.tone === 'good'
+      ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+      : feedback.tone === 'timing'
+        ? 'bg-amber-500/15 border-amber-400/60 text-amber-300'
+        : 'bg-red-500/20 border-red-400/60 text-red-300';
 
   return (
-    <span className="mt-2 px-3 py-0.5 rounded bg-red-500/20 border border-red-400/60 text-red-300 text-xs font-mono uppercase tracking-widest">
-      {label}
+    <span className={`mt-2 px-3 py-0.5 rounded border text-xs font-mono uppercase tracking-widest ${toneStyle}`}>
+      {feedback.label}
+      {feedback.detail ? <span className="ml-2 opacity-85">{feedback.detail}</span> : null}
     </span>
   );
 };

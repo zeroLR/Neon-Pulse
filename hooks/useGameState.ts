@@ -87,6 +87,8 @@ export const useGameState = (): GameStateAPI => {
     showCameraPreview: GAME_CONFIG.DEFAULT_SHOW_CAMERA_PREVIEW,
     checkDirection: true,
     audioOffsetMs: loadSavedAudioOffset(),
+    hitTick: false,
+    showHitPlane: true,
   }));
 
   useEffect(() => {

@@ -30,6 +30,9 @@ import {
   getBlockZForBeat,
   getApproachProgress,
   stepSoftPllClock,
+  getHitTimingErrorMs,
+  classifyHitTiming,
+  computeTimingStats,
 } from '../../utils/timing';
 import { 
   checkSlashDirection,
@@ -195,6 +198,8 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   const beatmapCompleted = useRef<boolean>(false);
   const gameOverDelayTimer = useRef<number | null>(null);
   const spawnedBeatIndex = useRef<number>(0);
+  const tickedNoteIndex = useRef<number>(0);
+  const hitTimingErrorsRef = useRef<number[]>([]);
   const nextTrackFlash = useRef<number[] | null>(null);
   const requestRef = useRef<number | null>(null);
   // Explicit playback lifecycle phase prevents Pause->Resume or DebugMenu toggles
@@ -256,6 +261,8 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     currentBeat.current = 0;
     beatmapCompleted.current = false;
     spawnedBeatIndex.current = 0;
+    tickedNoteIndex.current = 0;
+    hitTimingErrorsRef.current = [];
     playbackPhaseRef.current = startCountdownImmediately ? 'starting' : 'idle';
     
     if (gameOverDelayTimer.current !== null) {
@@ -438,6 +445,21 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     if (gameStatus === 'playing' && !isPaused && isGameActive.current) {
       const currentBeatExact = getCurrentBeat(accumulatedGameTime.current, effectiveStartDelay, beatmap.bpm);
       spawnBlock(currentBeatExact);
+
+      // Optional audible metronome tick right as each note crosses z = HIT_Z (z = 0),
+      // so rhythm sync can be verified by ear independent of 3D depth perception.
+      let crossedCount = 0;
+      let latestCrossedBeat = -Infinity;
+      while (tickedNoteIndex.current < timedNotes.length) {
+        const tn = timedNotes[tickedNoteIndex.current];
+        if (tn.beat > currentBeatExact) break;
+        crossedCount++;
+        latestCrossedBeat = tn.beat;
+        tickedNoteIndex.current++;
+      }
+      if (crossedCount > 0 && debugConfig.hitTick && currentBeatExact - latestCrossedBeat < 0.5) {
+        audio.playBeatTick(crossedCount > 1);
+      }
       
       if (beatmapCompleted.current) {
         const activeBlocks = blocks.current.filter(b => !b.hit && !b.missed);
@@ -539,11 +561,27 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
               stats.current.health = Math.min(100, stats.current.health + GAME_CONFIG.HEAL_PER_HIT);
               audio.playSlashSound(isLeftMatch ? 1.0 : 1.2);
               triggerImpact(debrisColor);
+
+              const errMs = getHitTimingErrorMs(
+                accumulatedGameTime.current,
+                effectiveStartDelay,
+                block.targetBeat,
+                beatmap.bpm
+              );
+              hitTimingErrorsRef.current.push(errMs);
+              const grade = classifyHitTiming(errMs);
+              cutFeedbackRef.current = {
+                label: grade,
+                detail: `${errMs > 0 ? '+' : ''}${Math.round(errMs)} ms`,
+                tone: grade === 'PERFECT' ? 'good' : 'timing',
+                at: performance.now(),
+              };
             } else {
               stats.current.combo = 0;
               audio.playSound(100, 'square', 0.12);
               cutFeedbackRef.current = {
                 label: !isColorMatch ? 'WRONG HAND' : 'WRONG DIR',
+                tone: 'bad',
                 at: performance.now(),
               };
             }
@@ -606,6 +644,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
       if (hb) hb.visible = debugConfig.showHitboxes;
     }
     if (sceneRefs.current.avatarGroup) sceneRefs.current.avatarGroup.visible = debugConfig.showAvatar;
+    if (sceneRefs.current.hitPlaneGroup) sceneRefs.current.hitPlaneGroup.visible = debugConfig.showHitPlane;
     if (sceneRefs.current.leftTrail) sceneRefs.current.leftTrail.visible = debugConfig.showTrail;
     if (sceneRefs.current.rightTrail) sceneRefs.current.rightTrail.visible = debugConfig.showTrail;
     
@@ -728,6 +767,8 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
       accumulatedGameTime.current = 0;
       lastUpdateTime.current = performance.now();
       spawnedBeatIndex.current = 0;
+      tickedNoteIndex.current = 0;
+      hitTimingErrorsRef.current = [];
       beatmapCompleted.current = false;
 
       if (useAudioMaster) {
@@ -848,6 +889,10 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     return 'Free Clock';
   }, [useAudioMaster, isAudioPlaying, useYouTubeSync, youtube]);
 
+  const getHitTimingStats = useCallback(() => {
+    return computeTimingStats(hitTimingErrorsRef.current);
+  }, []);
+
   const isYouTubeBuffering = useCallback((): boolean => {
     return (
       useYouTubeSync &&
@@ -904,6 +949,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
         setIsOpen={setIsDebugOpen}
         getAudioDrift={getAudioDrift}
         getSyncStatus={getSyncStatus}
+        getHitTimingStats={getHitTimingStats}
       />
 
       {gameStatus === 'calibration' && (

@@ -156,4 +156,6 @@ export interface DebugConfig {
   showCameraPreview: boolean;
   checkDirection: boolean;
   audioOffsetMs: number;
+  hitTick: boolean;
+  showHitPlane: boolean;
 }

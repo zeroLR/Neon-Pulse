@@ -1,8 +1,9 @@
 
 import React, { useState, useEffect } from 'react';
-import { Settings, Shield, Activity, Box, RefreshCw, Square, User, Sliders, Sparkles, Camera, Timer, Compass } from 'lucide-react';
+import { Settings, Shield, Activity, Box, RefreshCw, Square, User, Sliders, Sparkles, Camera, Timer, Compass, Volume2, Crosshair } from 'lucide-react';
 import { DebugConfig } from '../../types';
 import { GAME_CONFIG } from '../../constants';
+import type { HitTimingStats } from '../../utils/timing';
 
 interface DebugMenuProps {
   config: DebugConfig;
@@ -14,6 +15,8 @@ interface DebugMenuProps {
   getAudioDrift?: () => number | null;
   /** Returns a short status string for the active sync mode (e.g. "YouTube PLL · Playing"). */
   getSyncStatus?: () => string;
+  /** Returns aggregate hit timing error stats (mean & SD in ms) for the current run. */
+  getHitTimingStats?: () => HitTimingStats | null;
 }
 
 // Live readout of the drift between the music position and the game clock.
@@ -21,19 +24,22 @@ interface DebugMenuProps {
 const AudioDriftReadout: React.FC<{
   getAudioDrift: () => number | null;
   getSyncStatus?: () => string;
-}> = ({ getAudioDrift, getSyncStatus }) => {
+  getHitTimingStats?: () => HitTimingStats | null;
+}> = ({ getAudioDrift, getSyncStatus, getHitTimingStats }) => {
   const [drift, setDrift] = useState<number | null>(null);
   const [syncStatus, setSyncStatus] = useState<string>('');
+  const [timingStats, setTimingStats] = useState<HitTimingStats | null>(null);
 
   useEffect(() => {
     const update = () => {
       setDrift(getAudioDrift());
       if (getSyncStatus) setSyncStatus(getSyncStatus());
+      if (getHitTimingStats) setTimingStats(getHitTimingStats());
     };
     update();
     const i = setInterval(update, 200);
     return () => clearInterval(i);
-  }, [getAudioDrift, getSyncStatus]);
+  }, [getAudioDrift, getSyncStatus, getHitTimingStats]);
 
   const abs = drift === null ? 0 : Math.abs(drift);
   const color =
@@ -42,18 +48,43 @@ const AudioDriftReadout: React.FC<{
     : abs < 50 ? 'text-yellow-400'
     : 'text-red-400';
 
+  const meanColor =
+    !timingStats ? 'text-gray-500'
+    : Math.abs(timingStats.meanMs) <= 30 ? 'text-emerald-400'
+    : Math.abs(timingStats.meanMs) <= 60 ? 'text-amber-400'
+    : 'text-red-400';
+
   return (
-    <div className="space-y-1 p-2 bg-white/5 rounded">
-      <div className="flex justify-between text-xs text-gray-400">
-        <span className="flex items-center gap-2"><Timer size={12} /> Audio Drift</span>
-        <span className={`font-mono ${color}`}>
-          {drift === null ? '—' : `${drift > 0 ? '+' : ''}${drift.toFixed(0)} ms`}
-        </span>
+    <div className="space-y-2">
+      <div className="space-y-1 p-2 bg-white/5 rounded">
+        <div className="flex justify-between text-xs text-gray-400">
+          <span className="flex items-center gap-2"><Timer size={12} /> Audio Drift</span>
+          <span className={`font-mono ${color}`}>
+            {drift === null ? '—' : `${drift > 0 ? '+' : ''}${drift.toFixed(0)} ms`}
+          </span>
+        </div>
+        <div className="flex justify-between text-[10px] text-gray-500 font-mono">
+          <span>music − game clock</span>
+          {syncStatus && <span className="text-cyan-400/80">{syncStatus}</span>}
+        </div>
       </div>
-      <div className="flex justify-between text-[10px] text-gray-500 font-mono">
-        <span>music − game clock</span>
-        {syncStatus && <span className="text-cyan-400/80">{syncStatus}</span>}
-      </div>
+
+      {getHitTimingStats && (
+        <div className="space-y-1 p-2 bg-white/5 rounded">
+          <div className="flex justify-between text-xs text-gray-400">
+            <span className="flex items-center gap-2"><Crosshair size={12} /> Hit Timing</span>
+            <span className={`font-mono ${meanColor}`}>
+              {!timingStats
+                ? '—'
+                : `${timingStats.meanMs > 0 ? '+' : ''}${timingStats.meanMs.toFixed(0)} ±${timingStats.sdMs.toFixed(0)} ms`}
+            </span>
+          </div>
+          <div className="flex justify-between text-[10px] text-gray-500 font-mono">
+            <span>− early · + late</span>
+            <span>n = {timingStats?.count ?? 0}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -66,6 +97,7 @@ const DebugMenu: React.FC<DebugMenuProps> = ({
   setIsOpen,
   getAudioDrift,
   getSyncStatus,
+  getHitTimingStats,
 }) => {
   const toggle = (key: keyof DebugConfig) => {
     onConfigChange({ ...config, [key]: !config[key] });
@@ -87,6 +119,14 @@ const DebugMenu: React.FC<DebugMenuProps> = ({
       {isOpen && (
         <div className="p-4 bg-gray-900/95 border border-gray-700 rounded-lg backdrop-blur-md shadow-xl w-72 space-y-4 animate-fade-in-down max-h-[80vh] overflow-y-auto">
             <h3 className="text-xs font-mono uppercase text-gray-500 tracking-widest mb-2">Game Settings</h3>
+
+            <button 
+                onClick={() => toggle('showHitPlane')}
+                className={`flex items-center justify-between w-full p-2 rounded text-sm ${config.showHitPlane ? 'bg-[#00f3ff]/20 text-[#00f3ff]' : 'text-gray-400 hover:bg-white/5'}`}
+            >
+                <span className="flex items-center gap-2"><Crosshair size={14} /> Hit Plane Guide</span>
+                <span className="text-[10px] font-mono">{config.showHitPlane ? 'ON' : 'OFF'}</span>
+            </button>
 
             <button 
                 onClick={() => toggle('showAvatar')}
@@ -186,6 +226,14 @@ const DebugMenu: React.FC<DebugMenuProps> = ({
             <div className="h-px bg-gray-700 my-2"></div>
             <h3 className="text-xs font-mono uppercase text-gray-500 tracking-widest mb-2">Audio Sync</h3>
 
+            <button 
+                onClick={() => toggle('hitTick')}
+                className={`flex items-center justify-between w-full p-2 rounded text-sm ${config.hitTick ? 'bg-emerald-500/20 text-emerald-300' : 'text-gray-400 hover:bg-white/5'}`}
+            >
+                <span className="flex items-center gap-2"><Volume2 size={14} /> Hit Plane Tick</span>
+                <span className="text-[10px] font-mono">{config.hitTick ? 'ON' : 'OFF'}</span>
+            </button>
+
             <div className="space-y-1 p-2 bg-white/5 rounded">
                 <div className="flex justify-between items-center text-xs text-gray-400">
                     <span className="flex items-center gap-2"><Sliders size={12}/> Audio Offset</span>
@@ -219,7 +267,11 @@ const DebugMenu: React.FC<DebugMenuProps> = ({
             </div>
 
             {getAudioDrift && (
-              <AudioDriftReadout getAudioDrift={getAudioDrift} getSyncStatus={getSyncStatus} />
+              <AudioDriftReadout
+                getAudioDrift={getAudioDrift}
+                getSyncStatus={getSyncStatus}
+                getHitTimingStats={getHitTimingStats}
+              />
             )}
 
             <div className="h-px bg-gray-700 my-2"></div>

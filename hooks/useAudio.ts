@@ -3,6 +3,7 @@ import { useRef, useCallback, useState } from 'react';
 export interface AudioAPI {
   playSlashSound: (pitchMod?: number) => void;
   playSound: (freq: number, type: OscillatorType, duration: number) => void;
+  playBeatTick: (accent?: boolean) => void;
   playMissSound: () => void;
   playWrongColorSound: () => void;
   initAudio: () => void;
@@ -145,6 +146,28 @@ export const useAudio = (): AudioAPI => {
     osc.stop(audioContext.current.currentTime + duration);
   }, [isMuted]);
 
+  const playBeatTick = useCallback((accent = false) => {
+    if (isMuted) return;
+    if (!audioContext.current) {
+      audioContext.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+    }
+    const ctx = audioContext.current;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => { /* noop */ });
+    }
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(accent ? 1900 : 1400, now);
+    gain.gain.setValueAtTime(accent ? 0.35 : 0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.03);
+  }, [isMuted]);
+
   const playMissSound = useCallback(() => {
     playSound(150, 'sawtooth', 0.2);
   }, [playSound]);
@@ -170,6 +193,7 @@ export const useAudio = (): AudioAPI => {
   return {
     playSlashSound,
     playSound,
+    playBeatTick,
     playMissSound,
     playWrongColorSound,
     initAudio,

@@ -102,3 +102,47 @@ export const stepSoftPllClock = (
   const correctedMs = predictedMs + driftMs * alpha;
   return Math.max(currentGameTimeMs, correctedMs);
 };
+
+export type HitTimingGrade = 'PERFECT' | 'EARLY' | 'LATE';
+
+export interface HitTimingStats {
+  count: number;
+  meanMs: number;
+  sdMs: number;
+}
+
+/**
+ * Signed hit timing error in milliseconds: `actualHitTimeMs - exactBeatTargetMs`.
+ * Negative = early (hit before z=0 arrival); positive = late (hit after z=0 arrival).
+ */
+export const getHitTimingErrorMs = (
+  gameTimeMs: number,
+  effectiveStartDelayMs: number,
+  noteBeat: number,
+  bpm: number
+): number => {
+  const targetMs = effectiveStartDelayMs + noteBeat * getBeatIntervalMs(bpm);
+  return gameTimeMs - targetMs;
+};
+
+/**
+ * Classify a hit timing error into PERFECT (±perfectWindowMs), EARLY, or LATE.
+ */
+export const classifyHitTiming = (
+  errorMs: number,
+  perfectWindowMs: number = 35
+): HitTimingGrade => {
+  if (Math.abs(errorMs) <= perfectWindowMs) return 'PERFECT';
+  return errorMs < 0 ? 'EARLY' : 'LATE';
+};
+
+/**
+ * Compute count, mean, and population standard deviation (ms) for recorded hit errors.
+ */
+export const computeTimingStats = (errorsMs: number[]): HitTimingStats | null => {
+  if (errorsMs.length === 0) return null;
+  const count = errorsMs.length;
+  const meanMs = errorsMs.reduce((sum, v) => sum + v, 0) / count;
+  const variance = errorsMs.reduce((sum, v) => sum + (v - meanMs) ** 2, 0) / count;
+  return { count, meanMs, sdMs: Math.sqrt(variance) };
+};

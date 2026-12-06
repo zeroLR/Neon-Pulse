@@ -1,6 +1,7 @@
 // Three.js helpers
 export { 
   disposeObject3D,
+  createHitPlaneGuide,
   createBlockMesh, 
   createSaberMesh, 
   createTrailMesh,
@@ -39,5 +40,8 @@ export {
   getApproachProgress,
   stepSoftPllClock,
   DEFAULT_SOFT_PLL_CONFIG,
+  getHitTimingErrorMs,
+  classifyHitTiming,
+  computeTimingStats,
 } from './timing';
-export type { SoftPllConfig } from './timing';
+export type { SoftPllConfig, HitTimingGrade, HitTimingStats } from './timing';

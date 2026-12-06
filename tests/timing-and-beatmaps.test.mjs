@@ -320,3 +320,44 @@ describe('YouTube Soft PLL clock & Global Audio Offset', () => {
     assert.ok(Math.abs(zAt4950) < 1e-9);
   });
 });
+
+describe('Hit timing measurement, Hit Plane Guide, and Faded chord alignment', () => {
+  it('computes signed early/late hit error, grades, and aggregate mean/SD stats', () => {
+    // 120 BPM (500ms/beat), startDelay 1000ms, beat 8 -> exact target = 5000ms
+    assert.equal(timing.getHitTimingErrorMs(5000, 1000, 8, 120), 0);
+    assert.equal(timing.getHitTimingErrorMs(4960, 1000, 8, 120), -40);
+    assert.equal(timing.getHitTimingErrorMs(5050, 1000, 8, 120), 50);
+
+    assert.equal(timing.classifyHitTiming(0), 'PERFECT');
+    assert.equal(timing.classifyHitTiming(-35), 'PERFECT');
+    assert.equal(timing.classifyHitTiming(-36), 'EARLY');
+    assert.equal(timing.classifyHitTiming(36), 'LATE');
+
+    assert.equal(timing.computeTimingStats([]), null);
+    const stats = timing.computeTimingStats([-20, 0, 20]);
+    assert.equal(stats.count, 3);
+    assert.equal(stats.meanMs, 0);
+    assert.ok(Math.abs(stats.sdMs - Math.sqrt(800 / 3)) < 1e-9);
+  });
+
+  it('builds a z=0 3D hit plane guide cleanly without errors', () => {
+    const guide = threeHelpers.createHitPlaneGuide(null);
+    assert.equal(guide.name, 'hitPlaneGuide');
+    // 1 perimeter frame + 4 corner brackets + 1 floor bar + 4 depth rails = 10 children
+    assert.equal(guide.children.length, 10);
+    threeHelpers.disposeObject3D(guide);
+  });
+
+  it('places all 126 notes in faded.json on exact integer beats with simultaneous chords intact', () => {
+    const faded = constants.BEATMAPS.find((b) => b.id === 'faded');
+    const notes = constants.normalizeToNotes(faded);
+    assert.equal(notes.length, 126);
+    // Every note in faded.json should now land cleanly on an integer beat (no accidental 0.5/0.25 splits)
+    for (const n of notes) {
+      assert.equal(n.beat, Math.round(n.beat), `expected integer beat for ${n.track}, got ${n.beat}`);
+    }
+    // Finale chord (last 4 notes) should share the exact same beat
+    const last4 = notes.slice(-4);
+    assert.ok(last4.every((n) => n.beat === last4[0].beat));
+  });
+});

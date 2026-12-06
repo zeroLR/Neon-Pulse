@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GAME_CONFIG, DIRECTION_ANGLES } from '../constants';
+import { GAME_CONFIG, DIRECTION_ANGLES, TRACK_LAYOUT } from '../constants';
 import { BlockType, SlashDirection } from '../types';
 
 // Trail length from config
@@ -398,8 +398,8 @@ export const mapTo3D = (
 ): THREE.Vector3 => {
   let cam = camera;
   if (!cam && forceCompute) {
-    const width = window.innerWidth || 1280;
-    const height = window.innerHeight || 720;
+    const width = (typeof window !== 'undefined' && window.innerWidth) || 1280;
+    const height = (typeof window !== 'undefined' && window.innerHeight) || 720;
     const aspect = width / height;
     cam = new THREE.PerspectiveCamera(60, aspect, 0.1, 100);
     cam.position.set(0, 0, GAME_CONFIG.CAMERA_Z);
@@ -510,4 +510,114 @@ export const updateAvatar = (
   updateLine(rightArm, [rShoulder, rElbow, rWrist]);
 
   return { lWrist, rWrist, lElbow, rElbow, lPalm, rPalm };
+};
+
+/**
+ * Create a 3D visual hit-plane guide at `z = GAME_CONFIG.HIT_Z` (z = 0):
+ * - Neon outer frame around the 12-track playfield + bright corner brackets
+ * - High-contrast floor hit line across z = 0
+ * - Subtle depth rails from SPAWN_Z to HIT_Z for spatial depth perception
+ */
+export const createHitPlaneGuide = (camera: THREE.PerspectiveCamera | null): THREE.Group => {
+  const group = new THREE.Group();
+  group.name = 'hitPlaneGuide';
+
+  // Compute world-space bounds of the 12-track layout at z = HIT_Z
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const track of TRACK_LAYOUT) {
+    const p = mapTo3D(track.x, track.y, 0, camera, true);
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const pad = GAME_CONFIG.BLOCK_SIZE * 0.65;
+  minX -= pad;
+  maxX += pad;
+  minY -= pad;
+  maxY += pad;
+  const hitZ = GAME_CONFIG.HIT_Z;
+
+  // 1. Main hit-plane perimeter frame at z = HIT_Z
+  const framePoints = [
+    new THREE.Vector3(minX, maxY, hitZ),
+    new THREE.Vector3(maxX, maxY, hitZ),
+    new THREE.Vector3(maxX, minY, hitZ),
+    new THREE.Vector3(minX, minY, hitZ),
+    new THREE.Vector3(minX, maxY, hitZ),
+  ];
+  const frameGeo = new THREE.BufferGeometry().setFromPoints(framePoints);
+  const frameMat = new THREE.LineBasicMaterial({
+    color: GAME_CONFIG.COLORS.CYAN,
+    transparent: true,
+    opacity: 0.38,
+  });
+  group.add(new THREE.Line(frameGeo, frameMat));
+
+  // 2. Bright corner brackets at z = HIT_Z so the plane stands out cleanly
+  const bLen = Math.min((maxX - minX) * 0.16, (maxY - minY) * 0.22);
+  const corners: Array<[number, number, number, number]> = [
+    [minX, maxY, 1, -1],
+    [maxX, maxY, -1, -1],
+    [maxX, minY, -1, 1],
+    [minX, minY, 1, 1],
+  ];
+  for (const [cx, cy, dx, dy] of corners) {
+    const pts = [
+      new THREE.Vector3(cx + dx * bLen, cy, hitZ),
+      new THREE.Vector3(cx, cy, hitZ),
+      new THREE.Vector3(cx, cy + dy * bLen, hitZ),
+    ];
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    const mat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+    });
+    group.add(new THREE.Line(geo, mat));
+  }
+
+  // 3. Floor hit line across z = HIT_Z (glowing reference bar on the grid floor)
+  const floorY = GAME_CONFIG.GRID.POSITION_Y + 0.05;
+  const floorHalfWidth = Math.max(maxX * 2.2, 16);
+  const floorBarGeo = new THREE.PlaneGeometry(floorHalfWidth * 2, 0.22);
+  floorBarGeo.rotateX(-Math.PI / 2);
+  const floorBarMat = new THREE.MeshBasicMaterial({
+    color: GAME_CONFIG.COLORS.CYAN,
+    transparent: true,
+    opacity: 0.65,
+    side: THREE.DoubleSide,
+  });
+  const floorBar = new THREE.Mesh(floorBarGeo, floorBarMat);
+  floorBar.position.set(0, floorY, hitZ);
+  group.add(floorBar);
+
+  // 4. Subtle perspective depth rails from SPAWN_Z -> HIT_Z at the 4 frame corners
+  const spawnZ = GAME_CONFIG.SPAWN_Z;
+  const spread = GAME_CONFIG.SPAWN.SPREAD_FACTOR;
+  const railCorners: Array<[number, number]> = [
+    [minX, maxY],
+    [maxX, maxY],
+    [maxX, minY],
+    [minX, minY],
+  ];
+  for (const [cx, cy] of railCorners) {
+    const pts = [
+      new THREE.Vector3(cx * spread, cy * spread, spawnZ),
+      new THREE.Vector3(cx, cy, hitZ),
+    ];
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    const mat = new THREE.LineBasicMaterial({
+      color: GAME_CONFIG.COLORS.CYAN,
+      transparent: true,
+      opacity: 0.14,
+    });
+    group.add(new THREE.Line(geo, mat));
+  }
+
+  return group;
 };

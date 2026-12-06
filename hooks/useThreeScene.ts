@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { GAME_CONFIG } from '../constants';
 import {
   disposeObject3D,
+  createHitPlaneGuide,
   createSaberMesh,
   createTrailMesh,
   createAvatarMesh,
@@ -28,6 +29,8 @@ export interface ThreeSceneRefs {
   // Avatar
   avatarGroup: THREE.Group | null;
   avatarParts: AvatarParts | null;
+  // Hit plane visual guide (z = HIT_Z)
+  hitPlaneGroup: THREE.Group | null;
   // Track lines
   trackLines: THREE.Line[];
   // Debug
@@ -62,6 +65,7 @@ export const useThreeScene = (): UseThreeSceneReturn => {
     rightTrail: null,
     avatarGroup: null,
     avatarParts: null,
+    hitPlaneGroup: null,
     trackLines: [],
     debugGroup: null,
   });
@@ -121,6 +125,11 @@ export const useThreeScene = (): UseThreeSceneReturn => {
     gridHelper.position.y = GAME_CONFIG.GRID.POSITION_Y;
     gridHelper.position.z = GAME_CONFIG.GRID.POSITION_Z;
     scene.add(gridHelper);
+
+    // Hit Plane Visual Guide (z = HIT_Z)
+    const hitPlaneGroup = createHitPlaneGuide(camera);
+    scene.add(hitPlaneGroup);
+    refs.current.hitPlaneGroup = hitPlaneGroup;
 
     // Avatar
     const avatarResult = createAvatarMesh();
@@ -225,13 +234,24 @@ export const useThreeScene = (): UseThreeSceneReturn => {
     initThree();
 
     const handleResize = () => {
-      const { renderer, camera } = refs.current;
+      const { renderer, camera, scene, hitPlaneGroup } = refs.current;
       if (!containerRef.current || !renderer || !camera) return;
       const w = window.innerWidth;
       const h = window.innerHeight;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+
+      // Rebuild hit-plane frame to match updated viewport aspect ratio
+      if (scene && hitPlaneGroup) {
+        const wasVisible = hitPlaneGroup.visible;
+        scene.remove(hitPlaneGroup);
+        disposeObject3D(hitPlaneGroup);
+        const nextGuide = createHitPlaneGuide(camera);
+        nextGuide.visible = wasVisible;
+        scene.add(nextGuide);
+        refs.current.hitPlaneGroup = nextGuide;
+      }
     };
 
     window.addEventListener('resize', handleResize);
@@ -240,6 +260,11 @@ export const useThreeScene = (): UseThreeSceneReturn => {
       window.removeEventListener('resize', handleResize);
       clearBlockMeshes();
       clearEffects();
+      if (refs.current.scene && refs.current.hitPlaneGroup) {
+        refs.current.scene.remove(refs.current.hitPlaneGroup);
+        disposeObject3D(refs.current.hitPlaneGroup);
+        refs.current.hitPlaneGroup = null;
+      }
       const { renderer } = refs.current;
       if (renderer && containerRef.current && renderer.domElement.parentNode === containerRef.current) {
         containerRef.current.removeChild(renderer.domElement);
