@@ -12,6 +12,7 @@ export {
 
 // Collision detection
 export { 
+  checkSlashDirection,
   getSaberBladePoints, 
   checkSaberIntersection, 
   checkBlockCollision 

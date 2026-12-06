@@ -30,6 +30,7 @@ import {
   getApproachProgress,
 } from '../../utils/timing';
 import { 
+  checkSlashDirection,
   getSaberBladePoints, 
   checkBlockCollision as checkBlockCollisionUtil 
 } from '../../utils/collision';
@@ -49,7 +50,7 @@ import CalibrationOverlay from './CalibrationOverlay';
 import DebugMenu from './DebugMenu';
 import PauseMenu from './PauseMenu';
 import CountdownOverlay from './CountdownOverlay';
-import GameHUD from './GameHUD';
+import GameHUD, { CutFeedback } from './GameHUD';
 import ControlButtons from './ControlButtons';
 import CameraPreview from './CameraPreview';
 import YouTubePlayer from './YouTubePlayer';
@@ -178,11 +179,15 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   // from re-triggering a start-from-0 reset.
   const playbackPhaseRef = useRef<'idle' | 'starting' | 'running' | 'paused' | 'resuming'>('idle');
 
-  // Velocity tracking
+  // Velocity tracking (computed on new pose frames using blade midpoints so
+  // inter-pose render frames never zero out slash velocity)
   const prevLeftPos = useRef<THREE.Vector3>(new THREE.Vector3());
   const prevRightPos = useRef<THREE.Vector3>(new THREE.Vector3());
   const leftVelVector = useRef<THREE.Vector3>(new THREE.Vector3());
   const rightVelVector = useRef<THREE.Vector3>(new THREE.Vector3());
+  const lastPoseLandmarksRef = useRef<any>(null);
+  const lastPoseTimeRef = useRef<number>(0);
+  const cutFeedbackRef = useRef<CutFeedback | null>(null);
   const leftTrailHistory = useRef<{base: THREE.Vector3, tip: THREE.Vector3}[]>([]);
   const rightTrailHistory = useRef<{base: THREE.Vector3, tip: THREE.Vector3}[]>([]);
   const prevLeftBladePoints = useRef<THREE.Vector3[]>([]);
@@ -238,6 +243,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     
     leftTrailHistory.current = [];
     rightTrailHistory.current = [];
+    cutFeedbackRef.current = null;
     
     clearBlockMeshes();
     clearEffects();
@@ -256,7 +262,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     const direction = note.direction!;
     
     const id = Math.random().toString(36);
-    const mesh = createBlockMesh(type, debugConfig.blockScale);
+    const mesh = createBlockMesh(type, debugConfig.blockScale, direction);
     const hitbox = mesh.getObjectByName('hitbox');
     if (hitbox) hitbox.visible = debugConfig.showBlockHitboxes;
     
@@ -352,16 +358,41 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
           sceneRefs.current.rightSaber.lookAt(currentRightPos.clone().add(dir));
           sceneRefs.current.rightSaber.updateMatrixWorld(true);
         }
+
+        // Compute velocity only when MediaPipe emits a NEW landmark frame; otherwise
+        // inter-pose render frames (60-120fps vs ~30fps webcam) would falsely zero velocity.
+        // Track blade midpoint (local z = 2.3; matrixWorld already includes saberScale)
+        // so both arm swings and wrist flicks register cleanly.
+        const leftMid = sceneRefs.current.leftSaber
+          ? new THREE.Vector3(0, 0, 2.3).applyMatrix4(sceneRefs.current.leftSaber.matrixWorld)
+          : currentLeftPos;
+        const rightMid = sceneRefs.current.rightSaber
+          ? new THREE.Vector3(0, 0, 2.3).applyMatrix4(sceneRefs.current.rightSaber.matrixWorld)
+          : currentRightPos;
+
+        if (lm !== lastPoseLandmarksRef.current) {
+          const poseDt = lastPoseTimeRef.current > 0
+            ? Math.max(0.01, Math.min((time - lastPoseTimeRef.current) / 1000, 0.25))
+            : dt;
+          if (lastPoseTimeRef.current > 0) {
+            const instLeftVel = new THREE.Vector3().subVectors(leftMid, prevLeftPos.current).divideScalar(poseDt);
+            const instRightVel = new THREE.Vector3().subVectors(rightMid, prevRightPos.current).divideScalar(poseDt);
+            leftVelVector.current.lerp(instLeftVel, 0.7);
+            rightVelVector.current.lerp(instRightVel, 0.7);
+          }
+          prevLeftPos.current.copy(leftMid);
+          prevRightPos.current.copy(rightMid);
+          lastPoseLandmarksRef.current = lm;
+          lastPoseTimeRef.current = time;
+        } else if (time - lastPoseTimeRef.current > 180) {
+          // Decay stale velocity when no new pose updates arrive
+          leftVelVector.current.multiplyScalar(0.8);
+          rightVelVector.current.multiplyScalar(0.8);
+        }
       }
       
       updateTrailUtil(sceneRefs.current.leftTrail, leftTrailHistory.current, sceneRefs.current.leftSaber, debugConfig.saberScale);
       updateTrailUtil(sceneRefs.current.rightTrail, rightTrailHistory.current, sceneRefs.current.rightSaber, debugConfig.saberScale);
-
-      leftVelVector.current.subVectors(currentLeftPos, prevLeftPos.current).divideScalar(dt);
-      rightVelVector.current.subVectors(currentRightPos, prevRightPos.current).divideScalar(dt);
-
-      prevLeftPos.current.copy(currentLeftPos);
-      prevRightPos.current.copy(currentRightPos);
       
       if (gameStatus === 'calibration') {
         calibration.updateCalibration(dt, lm);
@@ -458,12 +489,15 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
             const isWhite = block.type === 'both';
             const isLeftMatch = hitBy === 'left' && (block.type === 'left' || isWhite);
             const isRightMatch = hitBy === 'right' && (block.type === 'right' || isWhite);
+            const isColorMatch = isLeftMatch || isRightMatch;
+            const saberVel = hitBy === 'left' ? leftVelVector.current : rightVelVector.current;
+            const isDirectionMatch = !debugConfig.checkDirection || checkSlashDirection(block.direction, saberVel);
             
             let debrisColor = GAME_CONFIG.COLORS.WHITE;
             if (block.type === 'left') debrisColor = GAME_CONFIG.COLORS.CYAN;
             if (block.type === 'right') debrisColor = GAME_CONFIG.COLORS.MAGENTA;
 
-            if (isLeftMatch || isRightMatch) {
+            if (isColorMatch && isDirectionMatch) {
               stats.current.score += 100 + (stats.current.combo * 10);
               stats.current.combo++;
               stats.current.maxCombo = Math.max(stats.current.maxCombo, stats.current.combo);
@@ -472,10 +506,13 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
               triggerImpact(debrisColor);
             } else {
               stats.current.combo = 0;
-              audio.playSound(100, 'square', 0.1);
+              audio.playSound(100, 'square', 0.12);
+              cutFeedbackRef.current = {
+                label: !isColorMatch ? 'WRONG HAND' : 'WRONG DIR',
+                at: performance.now(),
+              };
             }
             
-            const saberVel = hitBy === 'left' ? leftVelVector.current : rightVelVector.current;
             createDebrisUtil(blockCenter, debrisColor, saberVel, sceneRefs.current.debrisMeshes!);
             createExplosionUtil(blockCenter, debrisColor, getEffectRefs());
             createSlashEffectUtil(blockCenter, debrisColor, saberVel, getEffectRefs());
@@ -822,7 +859,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
         />
       )}
 
-      {gameStatus === 'playing' && <GameHUD statsRef={stats} />}
+      {gameStatus === 'playing' && <GameHUD statsRef={stats} cutFeedbackRef={cutFeedbackRef} />}
 
       <ControlButtons 
         gameStatus={gameStatus}

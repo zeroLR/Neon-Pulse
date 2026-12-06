@@ -154,4 +154,5 @@ export interface DebugConfig {
   showAvatar: boolean;
   showTrail: boolean;
   showCameraPreview: boolean;
+  checkDirection: boolean;
 }

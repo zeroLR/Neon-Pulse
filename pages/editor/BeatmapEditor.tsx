@@ -10,6 +10,7 @@ import { Beatmap, BeatmapDifficulty, BeatData, BlockNote, SlashDirection, NoteGr
 import { TRACK_LAYOUT, DIRECTION_ARROWS, getTrackType, GAME_CONFIG, BEATMAPS, isNoteGroup, notesToMeasures } from '../../constants';
 import { beatmapStorage, processBeatmap, RawBeatmap } from '../../services/beatmapStorage';
 import { createBlockMesh, disposeObject3D } from '../../utils/threeHelpers';
+import { useAudioClock } from '../../hooks/useAudioClock';
 
 // Mobile panel types
 type MobilePanel = 'timeline' | 'metadata' | 'beatEditor';
@@ -100,6 +101,25 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
   const youtubeRef = useRef<HTMLIFrameElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const playIntervalRef = useRef<number | null>(null);
+  const audioRafRef = useRef<number | null>(null);
+
+  // Web Audio clock for audioUrl beatmaps (e.g. sync-test / custom audio files)
+  const audioClock = useAudioClock();
+  const {
+    load: loadAudio,
+    play: playAudio,
+    pause: pauseAudio,
+    stop: stopAudio,
+    seek: seekAudio,
+    getTime: getAudioTime,
+    isPlaying: isAudioPlaying,
+    setVolume: setAudioVolume,
+    isLoaded: isAudioLoaded,
+    duration: audioDuration,
+    loadError: audioLoadError,
+  } = audioClock;
+  const trimmedAudioUrl = audioUrl.trim();
+  const useWebAudio = trimmedAudioUrl.length > 0;
   
   // Preview refs
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -121,6 +141,37 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
   
   // Total beats
   const totalBeats = measures.reduce((sum, m) => sum + m.length, 0);
+
+  // Load audio file whenever audioUrl changes (debounced slightly for typing)
+  useEffect(() => {
+    if (!trimmedAudioUrl) {
+      stopAudio();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const resolvedUrl = /^https?:\/\//.test(trimmedAudioUrl)
+        ? trimmedAudioUrl
+        : import.meta.env.BASE_URL + trimmedAudioUrl.replace(/^\//, '');
+      loadAudio(resolvedUrl).catch((err) => {
+        console.error('Editor audio load failed:', err);
+      });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [trimmedAudioUrl, loadAudio, stopAudio]);
+
+  // Keep Web Audio volume in sync with mute toggle
+  useEffect(() => {
+    setAudioVolume(isMuted ? 0 : 1);
+  }, [isMuted, setAudioVolume]);
+
+  // Clean up playback timers & audio on unmount
+  useEffect(() => {
+    return () => {
+      if (playIntervalRef.current) clearInterval(playIntervalRef.current);
+      if (audioRafRef.current) cancelAnimationFrame(audioRafRef.current);
+      stopAudio();
+    };
+  }, [stopAudio]);
   
   // YouTube controls
   const playYouTube = useCallback(() => {
@@ -147,30 +198,68 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
     }
   }, []);
   
-  const muteYouTube = useCallback(() => {
+  const toggleMute = useCallback(() => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    setAudioVolume(nextMuted ? 0 : 1);
     if (youtubeRef.current?.contentWindow) {
       youtubeRef.current.contentWindow.postMessage(
-        JSON.stringify({ event: 'command', func: isMuted ? 'unMute' : 'mute' }), '*'
+        JSON.stringify({ event: 'command', func: nextMuted ? 'mute' : 'unMute' }), '*'
       );
-      setIsMuted(!isMuted);
     }
-  }, [isMuted]);
+  }, [isMuted, setAudioVolume]);
+
+  const stopPlaybackLoop = useCallback(() => {
+    if (playIntervalRef.current) {
+      clearInterval(playIntervalRef.current);
+      playIntervalRef.current = null;
+    }
+    if (audioRafRef.current) {
+      cancelAnimationFrame(audioRafRef.current);
+      audioRafRef.current = null;
+    }
+  }, []);
   
   // Playback controls
   const handlePlay = () => {
     if (isPlaying) {
       setIsPlaying(false);
-      pauseYouTube();
-      if (playIntervalRef.current) {
-        clearInterval(playIntervalRef.current);
-        playIntervalRef.current = null;
+      stopPlaybackLoop();
+      if (useWebAudio) {
+        pauseAudio();
+      } else {
+        pauseYouTube();
       }
+      return;
+    }
+
+    setIsPlaying(true);
+    const beatTimeMs = currentPlayBeat * beatInterval;
+    const startSec = Math.max(0, (startDelay + beatTimeMs) / 1000);
+
+    if (useWebAudio && isAudioLoaded) {
+      playAudio(startSec);
+      const tick = () => {
+        if (!isAudioPlaying()) {
+          setIsPlaying(false);
+          audioRafRef.current = null;
+          return;
+        }
+        const elapsedMs = getAudioTime() * 1000 - startDelay;
+        const beatIdx = Math.max(0, Math.floor(elapsedMs / beatInterval));
+        if (beatIdx >= totalBeats) {
+          stopAudio();
+          setIsPlaying(false);
+          setCurrentPlayBeat(0);
+          audioRafRef.current = null;
+          return;
+        }
+        setCurrentPlayBeat((prev) => (prev === beatIdx ? prev : beatIdx));
+        audioRafRef.current = requestAnimationFrame(tick);
+      };
+      audioRafRef.current = requestAnimationFrame(tick);
     } else {
-      setIsPlaying(true);
-      // Calculate YouTube start time based on current beat
-      const beatTimeMs = currentPlayBeat * beatInterval;
-      const youtubeStartTime = (startDelay + beatTimeMs) / 1000;
-      seekYouTube(youtubeStartTime);
+      seekYouTube(startSec);
       playYouTube();
       
       playIntervalRef.current = window.setInterval(() => {
@@ -192,15 +281,24 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
   
   const handleSeekToStart = () => {
     setCurrentPlayBeat(0);
-    seekYouTube(startDelay / 1000);
+    const startSec = Math.max(0, startDelay / 1000);
+    if (useWebAudio) {
+      seekAudio(startSec);
+    } else {
+      seekYouTube(startSec);
+    }
     clearPreviewBlocks();
   };
   
   const handleSeekToBeat = (beatIndex: number) => {
     setCurrentPlayBeat(beatIndex);
     const beatTimeMs = beatIndex * beatInterval;
-    const youtubeTime = (startDelay + beatTimeMs) / 1000;
-    seekYouTube(youtubeTime);
+    const targetSec = Math.max(0, (startDelay + beatTimeMs) / 1000);
+    if (useWebAudio) {
+      seekAudio(targetSec);
+    } else {
+      seekYouTube(targetSec);
+    }
     clearPreviewBlocks();
   };
   
@@ -433,11 +531,12 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
     // Helper to spawn a single note
     const spawnNote = (note: string | BlockNote, zOffset: number = 0) => {
       const track = typeof note === 'string' ? note : note.track;
+      const direction: SlashDirection = typeof note === 'string' ? 'any' : (note.direction || 'any');
       const trackInfo = TRACK_LAYOUT.find(t => t.label === track);
       if (!trackInfo) return;
       
-      const type = getTrackType(track);
-      const block = createBlockMesh(type, 0.8);
+      const type = typeof note === 'string' ? getTrackType(track) : (note.color || getTrackType(track));
+      const block = createBlockMesh(type, 0.8, direction);
       
       // Position based on track, with z offset for sub-beat timing
       const x = (trackInfo.x - 0.5) * 16;
@@ -1192,28 +1291,59 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
             )}
           </div>
           
-          {/* YouTube Section */}
+          {/* Audio Source Section (Web Audio URL takes priority over YouTube) */}
           <div className="flex-1 flex flex-col p-4">
             <div className="mb-3">
-              <label className="block text-xs text-gray-400 mb-1">YouTube Video ID</label>
+              <label className="block text-xs text-gray-400 mb-1">
+                Audio File URL <span className="text-gray-500">(Web Audio clock)</span>
+              </label>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  value={youtubeId}
-                  onChange={(e) => setYoutubeId(e.target.value)}
-                  placeholder="e.g., dQw4w9WgXcQ"
-                  className="flex-1 px-3 py-2 bg-gray-800 border border-gray-600 rounded focus:border-cyan-400 focus:outline-none font-mono text-sm"
+                  value={audioUrl}
+                  onChange={(e) => setAudioUrl(e.target.value)}
+                  placeholder="e.g., click-120bpm.wav or https://..."
+                  className="flex-1 px-3 py-2 bg-gray-800 border border-gray-600 rounded focus:border-cyan-400 focus:outline-none font-mono text-xs"
                 />
                 <button
-                  onClick={muteYouTube}
+                  onClick={toggleMute}
                   className="p-2 bg-gray-700 hover:bg-gray-600 rounded transition-colors"
+                  title={isMuted ? 'Unmute' : 'Mute'}
                 >
                   {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
                 </button>
               </div>
+              {useWebAudio && (
+                <div className="mt-1.5 text-[11px] font-mono">
+                  {audioLoadError ? (
+                    <span className="text-red-400 truncate block" title={audioLoadError}>
+                      Audio error: {audioLoadError}
+                    </span>
+                  ) : isAudioLoaded ? (
+                    <span className="text-green-400">
+                      Web Audio ready ({audioDuration.toFixed(1)}s)
+                    </span>
+                  ) : (
+                    <span className="text-yellow-400">Loading audio...</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mb-3">
+              <label className="block text-xs text-gray-400 mb-1">
+                YouTube Video ID {useWebAudio && <span className="text-gray-500">(overridden by Audio URL)</span>}
+              </label>
+              <input
+                type="text"
+                value={youtubeId}
+                onChange={(e) => setYoutubeId(e.target.value)}
+                placeholder="e.g., dQw4w9WgXcQ"
+                className="w-full px-3 py-2 bg-gray-800 border border-gray-600 rounded focus:border-cyan-400 focus:outline-none font-mono text-sm"
+              />
             </div>
             
-            {youtubeId && (
+            {youtubeId && !useWebAudio && (
               <div className="relative aspect-video bg-black rounded overflow-hidden mb-3">
                 <iframe
                   ref={youtubeRef}

@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
-import { Settings, Shield, Activity, Box, RefreshCw, Square, User, Sliders, Sparkles, Camera, Timer } from 'lucide-react';
+import { Settings, Shield, Activity, Box, RefreshCw, Square, User, Sliders, Sparkles, Camera, Timer, Compass } from 'lucide-react';
 import { DebugConfig } from '../../types';
 
 interface DebugMenuProps {
@@ -126,6 +126,14 @@ const DebugMenu: React.FC<DebugMenuProps> = ({ config, onConfigChange, onRecalib
             >
                 <span className="flex items-center gap-2"><Shield size={14} /> God Mode</span>
                 <span className="text-[10px] font-mono">{config.godMode ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <button 
+                onClick={() => toggle('checkDirection')}
+                className={`flex items-center justify-between w-full p-2 rounded text-sm ${config.checkDirection ? 'bg-cyan-500/20 text-cyan-300' : 'text-gray-400 hover:bg-white/5'}`}
+            >
+                <span className="flex items-center gap-2"><Compass size={14} /> Direction Check</span>
+                <span className="text-[10px] font-mono">{config.checkDirection ? 'ON' : 'OFF'}</span>
             </button>
 
             <button 

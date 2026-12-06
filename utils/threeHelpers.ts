@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { GAME_CONFIG } from '../constants';
-import { BlockType } from '../types';
+import { GAME_CONFIG, DIRECTION_ANGLES } from '../constants';
+import { BlockType, SlashDirection } from '../types';
 
 // Trail length from config
 export const TRAIL_LENGTH = GAME_CONFIG.TRAIL.LENGTH;
@@ -26,9 +26,77 @@ export const disposeObject3D = (object: THREE.Object3D): void => {
 };
 
 /**
- * Create a block mesh with neon wireframe style
+ * Build a front-face slash direction indicator mesh:
+ * - `'any'`: glowing center dot
+ * - directional (`'up'`, `'down'`, etc.): crisp chevron arrow rotated to DIRECTION_ANGLES[direction]
  */
-export const createBlockMesh = (type: BlockType, blockScale: number = 1.0): THREE.Group => {
+const createDirectionIndicator = (
+  direction: SlashDirection,
+  blockSize: number,
+  blockType: BlockType
+): THREE.Group => {
+  const indicatorGroup = new THREE.Group();
+  indicatorGroup.name = 'directionIndicator';
+  // Sit slightly proud of the front face (+Z) facing the camera to prevent Z-fighting
+  indicatorGroup.position.set(0, 0, blockSize / 2 + 0.04);
+
+  const indicatorColor = blockType === 'both' ? 0x111118 : 0xffffff;
+  const fgMat = new THREE.MeshBasicMaterial({
+    color: indicatorColor,
+    transparent: true,
+    opacity: 0.95,
+    side: THREE.DoubleSide,
+  });
+
+  if (direction === 'any') {
+    const dotGeo = new THREE.CircleGeometry(blockSize * 0.16, 20);
+    const dot = new THREE.Mesh(dotGeo, fgMat);
+    indicatorGroup.add(dot);
+    return indicatorGroup;
+  }
+
+  // Chevron arrow pointing toward +X (right, angle = 0); rotated by DIRECTION_ANGLES[direction].
+  const s = blockSize * 0.5;
+  const arrowShape = new THREE.Shape();
+  arrowShape.moveTo(s * 0.62, 0);              // Tip
+  arrowShape.lineTo(-s * 0.18, s * 0.54);      // Top wing outer
+  arrowShape.lineTo(-s * 0.44, s * 0.34);      // Top wing inner-back
+  arrowShape.lineTo(s * 0.06, 0);              // Inner notch
+  arrowShape.lineTo(-s * 0.44, -s * 0.34);     // Bottom wing inner-back
+  arrowShape.lineTo(-s * 0.18, -s * 0.54);     // Bottom wing outer
+  arrowShape.closePath();
+
+  const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+  const arrowMesh = new THREE.Mesh(arrowGeo, fgMat);
+  arrowMesh.rotation.z = DIRECTION_ANGLES[direction];
+  indicatorGroup.add(arrowMesh);
+
+  // For white ('both') blocks, add a crisp white rim behind the dark chevron so it pops at any distance
+  if (blockType === 'both') {
+    const rimMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    const rimMesh = new THREE.Mesh(arrowGeo.clone(), rimMat);
+    rimMesh.rotation.z = DIRECTION_ANGLES[direction];
+    rimMesh.scale.setScalar(1.18);
+    rimMesh.position.z = -0.015;
+    indicatorGroup.add(rimMesh);
+  }
+
+  return indicatorGroup;
+};
+
+/**
+ * Create a block mesh with neon wireframe style and directional indicator
+ */
+export const createBlockMesh = (
+  type: BlockType,
+  blockScale: number = 1.0,
+  direction: SlashDirection = 'any'
+): THREE.Group => {
   const group = new THREE.Group();
   const size = GAME_CONFIG.BLOCK_SIZE;
   
@@ -75,7 +143,10 @@ export const createBlockMesh = (type: BlockType, blockScale: number = 1.0): THRE
   core.name = 'core';
   group.add(core);
 
-  // 3. Collision Hitbox
+  // 3. Directional Indicator (arrow or center dot on front face)
+  group.add(createDirectionIndicator(direction, size, type));
+
+  // 4. Collision Hitbox
   const hbSize = size * 1.1;
   const hbGeo = new THREE.BoxGeometry(hbSize, hbSize, hbSize);
   const hbMat = new THREE.MeshBasicMaterial({ 

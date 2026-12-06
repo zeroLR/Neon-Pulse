@@ -50,6 +50,12 @@ export const GAME_CONFIG = {
     MAX_Z: 5,
     FILL_START_OFFSET: -3.5, // Relative to HIT_Z
   },
+
+  // Directional Slash Validation
+  SLASH_DIRECTION: {
+    MAX_ANGLE_DEG: 60, // Allowed angular tolerance (±60°) from target arrow direction
+    MIN_SPEED: 1.5,    // Minimum 2D saber velocity (world units/sec) for directional cuts
+  },
   
   // Block Spawn
   SPAWN: {

@@ -1,5 +1,36 @@
 import * as THREE from 'three';
-import { GAME_CONFIG } from '../constants';
+import { GAME_CONFIG, DIRECTION_ANGLES } from '../constants';
+import { SlashDirection } from '../types';
+
+/**
+ * Validate whether a saber velocity vector matches the block's required slash direction.
+ * - `'any'` (dot block) accepts any velocity, including stationary contact.
+ * - Directional blocks require XY speed >= `minSpeed` and angle within ±`maxAngleDeg`.
+ */
+export const checkSlashDirection = (
+  requiredDirection: SlashDirection,
+  velocity: { x: number; y: number },
+  maxAngleDeg: number = GAME_CONFIG.SLASH_DIRECTION.MAX_ANGLE_DEG,
+  minSpeed: number = GAME_CONFIG.SLASH_DIRECTION.MIN_SPEED
+): boolean => {
+  if (requiredDirection === 'any') return true;
+
+  const vx = velocity.x;
+  const vy = velocity.y;
+  const speed2D = Math.hypot(vx, vy);
+  if (!Number.isFinite(speed2D) || speed2D < minSpeed) return false;
+
+  const actualAngle = Math.atan2(vy, vx);
+  const targetAngle = DIRECTION_ANGLES[requiredDirection];
+
+  // Shortest signed angular distance wrapped to [-π, π]
+  let diff = actualAngle - targetAngle;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+
+  const maxAngleRad = (maxAngleDeg * Math.PI) / 180;
+  return Math.abs(diff) <= maxAngleRad;
+};
 
 /**
  * Sample points along the saber blade for collision detection

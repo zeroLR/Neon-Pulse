@@ -1,12 +1,42 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { GameStats } from '../../types';
 import { ScoreDisplay, ComboDisplay, HealthBar } from './HUD';
 
-interface GameHUDProps {
-  statsRef: React.MutableRefObject<GameStats>;
+export interface CutFeedback {
+  label: string;
+  at: number;
 }
 
-const GameHUD: React.FC<GameHUDProps> = ({ statsRef }) => {
+interface GameHUDProps {
+  statsRef: React.MutableRefObject<GameStats>;
+  cutFeedbackRef?: React.MutableRefObject<CutFeedback | null>;
+}
+
+const CutFeedbackBanner: React.FC<{ cutFeedbackRef: React.MutableRefObject<CutFeedback | null> }> = ({ cutFeedbackRef }) => {
+  const [label, setLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    const i = setInterval(() => {
+      const fb = cutFeedbackRef.current;
+      if (fb && performance.now() - fb.at < 500) {
+        setLabel(fb.label);
+      } else {
+        setLabel(null);
+      }
+    }, 60);
+    return () => clearInterval(i);
+  }, [cutFeedbackRef]);
+
+  if (!label) return null;
+
+  return (
+    <span className="mt-2 px-3 py-0.5 rounded bg-red-500/20 border border-red-400/60 text-red-300 text-xs font-mono uppercase tracking-widest">
+      {label}
+    </span>
+  );
+};
+
+const GameHUD: React.FC<GameHUDProps> = ({ statsRef, cutFeedbackRef }) => {
   return (
     <div className="absolute top-0 left-0 w-full p-8 flex justify-between items-start z-20 pointer-events-none">
       {/* Spacer for Debug Menu on Left */}
@@ -20,6 +50,7 @@ const GameHUD: React.FC<GameHUDProps> = ({ statsRef }) => {
         >
           <ScoreDisplay statsRef={statsRef} />
         </span>
+        {cutFeedbackRef && <CutFeedbackBanner cutFeedbackRef={cutFeedbackRef} />}
       </div>
 
       <div className="flex flex-col items-end">

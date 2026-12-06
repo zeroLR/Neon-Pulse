@@ -65,7 +65,8 @@ export const useGameState = (): GameStateAPI => {
     blockScale: 1.0,
     showAvatar: false,
     showTrail: GAME_CONFIG.DEFAULT_SHOW_TRAIL,
-    showCameraPreview: GAME_CONFIG.DEFAULT_SHOW_CAMERA_PREVIEW
+    showCameraPreview: GAME_CONFIG.DEFAULT_SHOW_CAMERA_PREVIEW,
+    checkDirection: true,
   });
   const [isDebugOpen, setIsDebugOpen] = useState(false);
 

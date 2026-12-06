@@ -6,6 +6,8 @@ let server;
 let constants;
 let timing;
 let storage;
+let collision;
+let threeHelpers;
 
 before(async () => {
   server = await createServer({
@@ -16,6 +18,8 @@ before(async () => {
   constants = await server.ssrLoadModule('/constants.ts');
   timing = await server.ssrLoadModule('/utils/timing.ts');
   storage = await server.ssrLoadModule('/services/beatmapStorage.ts');
+  collision = await server.ssrLoadModule('/utils/collision.ts');
+  threeHelpers = await server.ssrLoadModule('/utils/threeHelpers.ts');
 });
 
 after(async () => {
@@ -169,5 +173,77 @@ describe('Beatmap normalization, round-trip, and note counting', () => {
       assert.equal(roundTripped[i].direction, original[i].direction);
       assert.equal(roundTripped[i].color, original[i].color);
     }
+  });
+});
+
+describe('Directional slash validation (checkSlashDirection)', () => {
+  it('accepts any velocity (including zero) for dot blocks ("any")', () => {
+    assert.equal(collision.checkSlashDirection('any', { x: 0, y: 0 }), true);
+    assert.equal(collision.checkSlashDirection('any', { x: -10, y: 5 }), true);
+  });
+
+  it('rejects stationary or too-slow hands on directional blocks', () => {
+    assert.equal(collision.checkSlashDirection('down', { x: 0, y: 0 }), false);
+    assert.equal(collision.checkSlashDirection('down', { x: 0, y: -0.5 }), false);
+    assert.equal(collision.checkSlashDirection('down', { x: NaN, y: -10 }), false);
+  });
+
+  it('accepts exact and within-±60° swings across all 8 directions and rejects orthogonal/opposite swings', () => {
+    const cases = [
+      ['right',      { x:  10, y:   0 }],
+      ['up-right',   { x:  10, y:  10 }],
+      ['up',         { x:   0, y:  10 }],
+      ['up-left',    { x: -10, y:  10 }],
+      ['left',       { x: -10, y:   0 }],
+      ['down-left',  { x: -10, y: -10 }],
+      ['down',       { x:   0, y: -10 }],
+      ['down-right', { x:  10, y: -10 }],
+    ];
+
+    for (const [dir, vec] of cases) {
+      assert.equal(collision.checkSlashDirection(dir, vec), true, `${dir} should accept exact vector`);
+      // Opposite vector (180° off) must be rejected
+      assert.equal(
+        collision.checkSlashDirection(dir, { x: -vec.x, y: -vec.y }),
+        false,
+        `${dir} should reject opposite vector`
+      );
+      // Orthogonal vector (90° off) must be rejected
+      assert.equal(
+        collision.checkSlashDirection(dir, { x: -vec.y, y: vec.x }),
+        false,
+        `${dir} should reject orthogonal vector`
+      );
+    }
+  });
+
+  it('handles angle wrap-around across ±π boundary cleanly', () => {
+    // 'left' target is π; +175° and -175° are both only 5° off
+    const rad175 = (175 * Math.PI) / 180;
+    assert.equal(collision.checkSlashDirection('left', { x: Math.cos(rad175) * 10, y: Math.sin(rad175) * 10 }), true);
+    assert.equal(collision.checkSlashDirection('left', { x: Math.cos(-rad175) * 10, y: Math.sin(-rad175) * 10 }), true);
+
+    // 55° off should pass, 65° off should fail (default tolerance ±60°)
+    const rad55 = (55 * Math.PI) / 180;
+    const rad65 = (65 * Math.PI) / 180;
+    assert.equal(collision.checkSlashDirection('right', { x: Math.cos(rad55) * 10, y: Math.sin(rad55) * 10 }), true);
+    assert.equal(collision.checkSlashDirection('right', { x: Math.cos(-rad55) * 10, y: Math.sin(-rad55) * 10 }), true);
+    assert.equal(collision.checkSlashDirection('right', { x: Math.cos(rad65) * 10, y: Math.sin(rad65) * 10 }), false);
+    assert.equal(collision.checkSlashDirection('right', { x: Math.cos(-rad65) * 10, y: Math.sin(-rad65) * 10 }), false);
+  });
+
+  it('attaches a directionIndicator front-face mesh with expected rotation to 3D blocks', () => {
+    const downBlock = threeHelpers.createBlockMesh('left', 1.0, 'down');
+    const indicator = downBlock.getObjectByName('directionIndicator');
+    assert.ok(indicator, 'block should include directionIndicator group');
+    assert.ok(indicator.position.z > constants.GAME_CONFIG.BLOCK_SIZE / 2);
+    assert.equal(indicator.children[0].rotation.z, constants.DIRECTION_ANGLES.down);
+
+    const anyBlock = threeHelpers.createBlockMesh('both', 1.0, 'any');
+    const anyIndicator = anyBlock.getObjectByName('directionIndicator');
+    assert.ok(anyIndicator, 'dot block should include directionIndicator group');
+
+    threeHelpers.disposeObject3D(downBlock);
+    threeHelpers.disposeObject3D(anyBlock);
   });
 });
