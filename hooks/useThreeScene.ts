@@ -1,7 +1,8 @@
-import React, { useRef, useEffect, useCallback } from 'react';
+import React, { useRef, useEffect, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import { GAME_CONFIG } from '../constants';
 import {
+  disposeObject3D,
   createSaberMesh,
   createTrailMesh,
   createAvatarMesh,
@@ -194,17 +195,29 @@ export const useThreeScene = (): UseThreeSceneReturn => {
   const clearBlockMeshes = useCallback(() => {
     const { scene, blockMeshes } = refs.current;
     if (scene) {
-      blockMeshes.forEach(mesh => scene.remove(mesh));
+      blockMeshes.forEach((mesh) => {
+        scene.remove(mesh);
+        disposeObject3D(mesh);
+      });
       blockMeshes.clear();
     }
   }, []);
 
   const clearEffects = useCallback(() => {
     const { particleMeshes, debrisMeshes, shockwaveMeshes, slashEffects } = refs.current;
+    // Particles share pooled geometry/materials; remove only.
     if (particleMeshes) particleMeshes.clear();
-    if (debrisMeshes) debrisMeshes.clear();
-    if (shockwaveMeshes) shockwaveMeshes.clear();
-    if (slashEffects) slashEffects.clear();
+    const disposeGroupChildren = (group: THREE.Group | null) => {
+      if (!group) return;
+      while (group.children.length > 0) {
+        const child = group.children[group.children.length - 1];
+        group.remove(child);
+        disposeObject3D(child);
+      }
+    };
+    disposeGroupChildren(debrisMeshes);
+    disposeGroupChildren(shockwaveMeshes);
+    disposeGroupChildren(slashEffects);
   }, []);
 
   // Initialize and cleanup
@@ -225,20 +238,24 @@ export const useThreeScene = (): UseThreeSceneReturn => {
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      clearBlockMeshes();
+      clearEffects();
       const { renderer } = refs.current;
-      if (renderer && containerRef.current) {
+      if (renderer && containerRef.current && renderer.domElement.parentNode === containerRef.current) {
         containerRef.current.removeChild(renderer.domElement);
+      }
+      if (renderer) {
         renderer.dispose();
       }
     };
-  }, [initThree]);
+  }, [initThree, clearBlockMeshes, clearEffects]);
 
-  return {
+  return useMemo(() => ({
     containerRef,
     refs,
     shakeIntensity,
     render,
     clearBlockMeshes,
     clearEffects,
-  };
+  }), [render, clearBlockMeshes, clearEffects]);
 };

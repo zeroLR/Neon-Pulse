@@ -6,6 +6,26 @@ import { BlockType } from '../types';
 export const TRAIL_LENGTH = GAME_CONFIG.TRAIL.LENGTH;
 
 /**
+ * Recursively dispose geometries and materials on a Three.js Object3D hierarchy
+ * to prevent WebGL memory leaks when blocks or effects are removed from the scene.
+ */
+export const disposeObject3D = (object: THREE.Object3D): void => {
+  object.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry) {
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((m) => m.dispose());
+      } else {
+        mesh.material.dispose();
+      }
+    }
+  });
+};
+
+/**
  * Create a block mesh with neon wireframe style
  */
 export const createBlockMesh = (type: BlockType, blockScale: number = 1.0): THREE.Group => {

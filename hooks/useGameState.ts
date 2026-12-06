@@ -1,4 +1,4 @@
-import { useRef, useState, useCallback, MutableRefObject, Dispatch, SetStateAction } from 'react';
+import { useRef, useState, useCallback, useEffect, useMemo, MutableRefObject, Dispatch, SetStateAction } from 'react';
 import { GameStats, DebugConfig } from '../types';
 import { GAME_CONFIG } from '../constants';
 
@@ -20,6 +20,7 @@ export interface GameStateAPI {
   countdown: number | null;
   isGameActive: MutableRefObject<boolean>;
   startCountdown: () => void;
+  cancelCountdown: () => void;
   
   // Beatmap tracking
   currentMeasure: MutableRefObject<number>;
@@ -99,6 +100,15 @@ export const useGameState = (): GameStateAPI => {
     stats.current.health = Math.min(100, stats.current.health + amount);
   }, []);
 
+  // Cancel any in-progress countdown
+  const cancelCountdown = useCallback(() => {
+    if (countdownTimer.current) {
+      clearInterval(countdownTimer.current);
+      countdownTimer.current = null;
+    }
+    setCountdown(null);
+  }, []);
+
   // Start countdown
   const startCountdown = useCallback(() => {
     if (countdownTimer.current) clearInterval(countdownTimer.current);
@@ -113,10 +123,23 @@ export const useGameState = (): GameStateAPI => {
       } else {
         // Set isGameActive BEFORE setCountdown so the effect sees the correct value
         isGameActive.current = true;
-        if (countdownTimer.current) clearInterval(countdownTimer.current);
+        if (countdownTimer.current) {
+          clearInterval(countdownTimer.current);
+          countdownTimer.current = null;
+        }
         setCountdown(null);
       }
     }, 1000);
+  }, []);
+
+  // Clear countdown interval on unmount
+  useEffect(() => {
+    return () => {
+      if (countdownTimer.current) {
+        clearInterval(countdownTimer.current);
+        countdownTimer.current = null;
+      }
+    };
   }, []);
 
   // Reset beatmap position
@@ -125,7 +148,7 @@ export const useGameState = (): GameStateAPI => {
     currentBeat.current = 0;
   }, []);
 
-  return {
+  return useMemo(() => ({
     stats,
     resetStats,
     addScore,
@@ -138,6 +161,7 @@ export const useGameState = (): GameStateAPI => {
     countdown,
     isGameActive,
     startCountdown,
+    cancelCountdown,
     currentMeasure,
     currentBeat,
     resetBeatmap,
@@ -145,5 +169,19 @@ export const useGameState = (): GameStateAPI => {
     setDebugConfig,
     isDebugOpen,
     setIsDebugOpen,
-  };
+  }), [
+    resetStats,
+    addScore,
+    incrementCombo,
+    breakCombo,
+    takeDamage,
+    heal,
+    isPaused,
+    countdown,
+    startCountdown,
+    cancelCountdown,
+    resetBeatmap,
+    debugConfig,
+    isDebugOpen,
+  ]);
 };

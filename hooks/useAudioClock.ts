@@ -1,4 +1,4 @@
-import { useRef, useCallback, useState, useEffect } from 'react';
+import { useRef, useCallback, useState, useEffect, useMemo } from 'react';
 
 /**
  * Web Audio playback layer that doubles as the game's master clock.
@@ -30,6 +30,8 @@ export interface UseAudioClockReturn {
   isLoaded: boolean;
   /** Decoded buffer duration in seconds (0 until loaded). */
   duration: number;
+  /** Non-null if the last audio load failed. */
+  loadError: string | null;
 }
 
 export const useAudioClock = (): UseAudioClockReturn => {
@@ -37,6 +39,7 @@ export const useAudioClock = (): UseAudioClockReturn => {
   const gainRef = useRef<GainNode | null>(null);
   const bufferRef = useRef<AudioBuffer | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const loadIdRef = useRef<number>(0);
 
   // ctx.currentTime that corresponds to song position 0 (set on each play()).
   const startCtxTime = useRef<number>(0);
@@ -47,6 +50,7 @@ export const useAudioClock = (): UseAudioClockReturn => {
 
   const [isLoaded, setIsLoaded] = useState(false);
   const [duration, setDuration] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const getCtx = useCallback((): AudioContext => {
     if (!ctxRef.current) {
@@ -70,20 +74,36 @@ export const useAudioClock = (): UseAudioClockReturn => {
   }, []);
 
   const load = useCallback(async (url: string) => {
-    const ctx = getCtx();
-    setIsLoaded(false);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Failed to fetch audio: ${res.status}`);
-    const arrayBuffer = await res.arrayBuffer();
-    // decodeAudioData sniffs the container by content, so a renamed Ogg (e.g.
-    // BeatSaver's .egg) decodes fine regardless of the URL's extension.
-    const decoded = await ctx.decodeAudioData(arrayBuffer);
-    bufferRef.current = decoded;
+    const currentLoadId = ++loadIdRef.current;
+    stopSource();
+    bufferRef.current = null;
     pausedAt.current = 0;
     playingRef.current = false;
-    setDuration(decoded.duration);
-    setIsLoaded(true);
-  }, [getCtx]);
+    setIsLoaded(false);
+    setLoadError(null);
+
+    try {
+      const ctx = getCtx();
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Failed to fetch audio (${res.status}): ${url}`);
+      const arrayBuffer = await res.arrayBuffer();
+      // decodeAudioData sniffs the container by content, so a renamed Ogg (e.g.
+      // BeatSaver's .egg) decodes fine regardless of the URL's extension.
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      // Discard result if a newer load() started or the hook unmounted.
+      if (loadIdRef.current !== currentLoadId || !ctxRef.current) return;
+      bufferRef.current = decoded;
+      pausedAt.current = 0;
+      playingRef.current = false;
+      setDuration(decoded.duration);
+      setIsLoaded(true);
+    } catch (err) {
+      if (loadIdRef.current !== currentLoadId) return;
+      const msg = err instanceof Error ? err.message : 'Failed to load audio';
+      setLoadError(msg);
+      throw err;
+    }
+  }, [getCtx, stopSource]);
 
   const getTime = useCallback((): number => {
     const ctx = ctxRef.current;
@@ -97,7 +117,9 @@ export const useAudioClock = (): UseAudioClockReturn => {
     const buffer = bufferRef.current;
     if (!buffer) return;
     const ctx = getCtx();
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => { /* noop */ });
+    }
 
     const offset = Math.max(0, offsetSeconds ?? pausedAt.current);
     stopSource();
@@ -150,6 +172,7 @@ export const useAudioClock = (): UseAudioClockReturn => {
   // Tear down the audio context on unmount.
   useEffect(() => {
     return () => {
+      loadIdRef.current++;
       stopSource();
       if (ctxRef.current) {
         ctxRef.current.close().catch(() => { /* noop */ });
@@ -158,5 +181,8 @@ export const useAudioClock = (): UseAudioClockReturn => {
     };
   }, [stopSource]);
 
-  return { load, play, pause, stop, seek, getTime, isPlaying, setVolume, isLoaded, duration };
+  return useMemo(
+    () => ({ load, play, pause, stop, seek, getTime, isPlaying, setVolume, isLoaded, duration, loadError }),
+    [load, play, pause, stop, seek, getTime, isPlaying, setVolume, isLoaded, duration, loadError]
+  );
 };

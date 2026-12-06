@@ -1,5 +1,6 @@
 // Three.js helpers
 export { 
+  disposeObject3D,
   createBlockMesh, 
   createSaberMesh, 
   createTrailMesh,
@@ -27,3 +28,12 @@ export {
   updateDebris
 } from './effects';
 export type { EffectRefs } from './effects';
+
+// Timing & block positioning
+export {
+  getBeatIntervalMs,
+  getCurrentBeat,
+  getBeatZDistance,
+  getBlockZForBeat,
+  getApproachProgress,
+} from './timing';

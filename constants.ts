@@ -7,7 +7,7 @@ export const GAME_CONFIG = {
   // 3D World Constants
   CAMERA_Z: 12, // Moved back for TPS
   SPAWN_Z: -60, // Much deeper spawn for more immersion
-  HIT_Z: 60, 
+  HIT_Z: 0, // Center of HIT_ZONE ([-5, 5]) and player hand plane
   DESPAWN_Z: 10, 
   
   // Camera Settings
@@ -337,7 +337,7 @@ export const DIRECTION_ANGLES: Record<SlashDirection, number> = {
 import fadedBeatmap from './beatmaps/faded.json';
 
 // Helper to count notes in a beatmap
-const countNotes = (data: BeatData[][]): number => {
+export const countNotes = (data: BeatData[][]): number => {
   let count = 0;
   for (const measure of data) {
     for (const beat of measure) {

@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Redirecting…</title>
+    <script>
+      // SPA fallback for GitHub Pages: preserve the requested path in sessionStorage
+      // and redirect to the app root so index.html can restore it before React mounts.
+      sessionStorage.setItem('neon-pulse-redirect', window.location.href);
+      window.location.replace('/Neon-Pulse/');
+    </script>
+  </head>
+  <body></body>
+</html>

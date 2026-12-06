@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import * as THREE from 'three';
-import { GAME_CONFIG, TRACK_LAYOUT, getTrackIndexByLabel, normalizeToNotes } from '../../constants';
-import { BlockNote, Beatmap } from '../../types';
+import { GAME_CONFIG, TRACK_LAYOUT, getTrackIndexByLabel, normalizeToNotes, TimedNote } from '../../constants';
+import { Beatmap } from '../../types';
 
 // Hooks
 import { 
@@ -14,15 +14,21 @@ import {
   useAudioClock,
   usePoseTracking
 } from '../../hooks';
-import { Results } from '../../types';
 
 // Utils
 import { 
+  disposeObject3D,
   createBlockMesh,
   updateTrail as updateTrailUtil,
   updateAvatar as updateAvatarUtil,
   mapTo3D as mapTo3DUtil,
 } from '../../utils/threeHelpers';
+import {
+  getCurrentBeat,
+  getBeatZDistance,
+  getBlockZForBeat,
+  getApproachProgress,
+} from '../../utils/timing';
 import { 
   getSaberBladePoints, 
   checkBlockCollision as checkBlockCollisionUtil 
@@ -107,6 +113,17 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   // Web Audio master clock - used when the beatmap ships a local/remote audio file.
   // Drives game time from the audio hardware clock instead of accumulated frame deltas.
   const audioClock = useAudioClock();
+  const {
+    load: loadAudio,
+    play: playAudio,
+    pause: pauseAudio,
+    stop: stopAudio,
+    getTime: getAudioTime,
+    isPlaying: isAudioPlaying,
+    setVolume: setAudioVolume,
+    isLoaded: isAudioLoaded,
+    loadError: audioLoadError,
+  } = audioClock;
   const useAudioMaster = !!beatmap.audioUrl;
 
   // Audio
@@ -116,11 +133,13 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   const gameState = useGameState();
   const { 
     stats, 
+    resetStats,
     isPaused, 
     setIsPaused, 
     countdown, 
     isGameActive, 
     startCountdown,
+    cancelCountdown,
     currentMeasure, 
     currentBeat,
     debugConfig, 
@@ -135,13 +154,8 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   // Camera Preview - only show when pose is ready
   const cameraPreview = useCameraPreview(poseTracking.videoRef, rawLandmarks, debugConfig.showCameraPreview && isPoseReady);
 
-  // Block speed based on BPM
-  const travelDistance = Math.abs(GAME_CONFIG.SPAWN_Z - GAME_CONFIG.HIT_Z);
-  const secondsPerBeat = 60 / beatmap.bpm;
-  const blockSpeed = travelDistance / secondsPerBeat;
-  
-  // Time for block to travel from spawn to hit zone (in ms)
-  const blockTravelTime = (travelDistance / blockSpeed) * 1000;
+  // Z distance a block travels per beat (SPAWN_Z -> HIT_Z)
+  const beatZDistance = getBeatZDistance();
   
   // Start delay: use beatmap's startDelay or default
   const startDelay = beatmap.startDelay ?? GAME_CONFIG.INITIAL_SPAWN_DELAY;
@@ -153,14 +167,16 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   // Game state refs
   const blocks = useRef<any[]>([]);
   const lastTime = useRef<number>(0);
-  const nextSpawnTime = useRef<number>(startDelay);
-  const accumulatedGameTime = useRef<number>(0); // Total game time excluding pauses
+  const accumulatedGameTime = useRef<number>(0); // Total game time excluding pauses (ms)
   const lastUpdateTime = useRef<number>(0); // Last frame time for delta calculation
   const beatmapCompleted = useRef<boolean>(false);
   const gameOverDelayTimer = useRef<number | null>(null);
   const spawnedBeatIndex = useRef<number>(0);
   const nextTrackFlash = useRef<number[] | null>(null);
   const requestRef = useRef<number | null>(null);
+  // Explicit playback lifecycle phase prevents Pause->Resume or DebugMenu toggles
+  // from re-triggering a start-from-0 reset.
+  const playbackPhaseRef = useRef<'idle' | 'starting' | 'running' | 'paused' | 'resuming'>('idle');
 
   // Velocity tracking
   const prevLeftPos = useRef<THREE.Vector3>(new THREE.Vector3());
@@ -197,17 +213,14 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     shakeIntensity.current = GAME_CONFIG.CAMERA_SHAKE.INITIAL_INTENSITY;
   };
 
-  // Initialize game (without starting countdown - that happens after camera is ready)
-  const initGame = useCallback((startCountdownImmediately: boolean = false, retryDelay?: number) => {
+  // Initialize game (without starting countdown - that happens after camera & audio are ready)
+  const initGame = useCallback((startCountdownImmediately: boolean = false) => {
     blocks.current = [];
-    gameState.resetStats();
+    resetStats();
     const now = performance.now();
     lastTime.current = now;
     lastUpdateTime.current = now;
     accumulatedGameTime.current = 0; // Reset accumulated time
-    // Use beatmap's startDelay (read from beatmap prop directly)
-    const currentStartDelay = (beatmap.startDelay ?? GAME_CONFIG.INITIAL_SPAWN_DELAY ) + (retryDelay ?? 0);
-    nextSpawnTime.current = currentStartDelay;
     setIsPaused(false);
     nextTrackFlash.current = null;
     shakeIntensity.current = 0;
@@ -216,6 +229,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     currentBeat.current = 0;
     beatmapCompleted.current = false;
     spawnedBeatIndex.current = 0;
+    playbackPhaseRef.current = startCountdownImmediately ? 'starting' : 'idle';
     
     if (gameOverDelayTimer.current !== null) {
       clearTimeout(gameOverDelayTimer.current);
@@ -228,25 +242,26 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     clearBlockMeshes();
     clearEffects();
     
-    // Only start countdown if explicitly requested (e.g., when camera is already active)
+    // Only start countdown if explicitly requested (e.g., retry when camera & audio are ready)
     if (startCountdownImmediately) {
       startCountdown();
     }
-  }, [beatmap.startDelay, gameState, setIsPaused, currentMeasure, currentBeat, clearBlockMeshes, clearEffects, startCountdown]);
+  }, [resetStats, setIsPaused, currentMeasure, currentBeat, clearBlockMeshes, clearEffects, startCountdown]);
 
   // Spawn block helpers
-  const spawnSingleBlock = (note: BlockNote, time: number, beatsAhead: number = 0) => {
+  const spawnSingleBlock = (note: TimedNote, time: number, currentBeatExact: number) => {
     const trackIndex = getTrackIndexByLabel(note.track);
     const target = TRACK_LAYOUT[trackIndex];
     const type = note.color!;
     const direction = note.direction!;
     
     const id = Math.random().toString(36);
-    const mesh = createBlockMesh(type);
+    const mesh = createBlockMesh(type, debugConfig.blockScale);
+    const hitbox = mesh.getObjectByName('hitbox');
+    if (hitbox) hitbox.visible = debugConfig.showBlockHitboxes;
     
     const target3D = mapTo3D(target.x, target.y, 0, true);
-    const extraDistance = beatsAhead * travelDistance;
-    const spawnZ = GAME_CONFIG.SPAWN_Z - extraDistance;
+    const spawnZ = getBlockZForBeat(note.beat, currentBeatExact, beatZDistance);
     
     const startX = target3D.x * GAME_CONFIG.SPAWN.SPREAD_FACTOR;
     const startY = target3D.y * GAME_CONFIG.SPAWN.SPREAD_FACTOR;
@@ -261,6 +276,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
       id,
       type,
       direction,
+      targetBeat: note.beat,
       spawnTime: time,
       targetPos: { x: target.x, y: target.y },
       startPos: startPos,
@@ -274,54 +290,38 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     return trackIndex;
   };
 
-  const spawnBlock = () => {
-    const gameTime = accumulatedGameTime.current;
-    if (gameTime < nextSpawnTime.current) return;
+  const spawnBlock = (currentBeatExact: number) => {
     if (beatmapCompleted.current) return;
 
-    const beatInterval = 60000 / beatmap.bpm;
-    const lookahead = GAME_CONFIG.SPAWN.LOOKAHEAD_BEATS;
-
-    // Add blockTravelTime to spawn blocks early so they arrive at HIT_Z on the beat.
-    // Use the EXACT (non-floored) current beat position to compute spawn depth:
-    // flooring would drop the sub-beat phase of gameTime, which then leaks into
-    // the arrival time as a drifting offset. Keep an integer index only for the
-    // lookahead spawn window gating.
-    const effectiveGameTime = gameTime - startDelay + blockTravelTime;
-    const currentBeatExact = Math.max(0, effectiveGameTime / beatInterval);
-    const targetSpawnBeat = Math.floor(currentBeatExact) + lookahead;
+    const gameTime = accumulatedGameTime.current;
+    const targetSpawnBeat = currentBeatExact + GAME_CONFIG.SPAWN.LOOKAHEAD_BEATS;
 
     // spawnedBeatIndex is a pointer into the beat-sorted note list.
     while (spawnedBeatIndex.current < timedNotes.length) {
       const tn = timedNotes[spawnedBeatIndex.current];
       if (tn.beat > targetSpawnBeat) break;
-      // beatsAhead (relative to the exact beat arriving now) drives the spawn
-      // depth, so the block reaches HIT_Z exactly at startDelay + beat*interval.
-      // Fractional beats are honored directly - no sub-beat array spreading.
-      spawnSingleBlock(tn, gameTime, tn.beat - currentBeatExact);
+      spawnSingleBlock(tn, gameTime, currentBeatExact);
       spawnedBeatIndex.current++;
     }
 
     if (spawnedBeatIndex.current >= timedNotes.length) {
       beatmapCompleted.current = true;
     }
-
-    nextSpawnTime.current = gameTime + beatInterval;
   };
 
   // Main update loop
   const update = useCallback((time: number) => {
     const rawDt = (time - lastUpdateTime.current) / 1000;
-    const dt = Math.min(rawDt, 0.1);
+    const dt = Math.max(0.0001, Math.min(rawDt, 0.1));
     lastUpdateTime.current = time;
     
     // Advance game time when playing and not paused.
     if (gameStatus === 'playing' && !isPaused && isGameActive.current) {
-      if (useAudioMaster && audioClock.isPlaying()) {
+      if (useAudioMaster && isAudioPlaying()) {
         // Slave the game clock to the audio hardware clock: re-derive the song
         // position each frame instead of accumulating deltas. Frame drops no
         // longer cause drift - a late frame just reads the correct position.
-        accumulatedGameTime.current = audioClock.getTime() * 1000;
+        accumulatedGameTime.current = getAudioTime() * 1000;
       } else {
         accumulatedGameTime.current += dt * 1000; // Convert to ms
       }
@@ -369,8 +369,9 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     }
 
     // Gameplay
-    if (gameStatus === 'playing' && !isPaused && isGameActive.current ) {
-      spawnBlock();
+    if (gameStatus === 'playing' && !isPaused && isGameActive.current) {
+      const currentBeatExact = getCurrentBeat(accumulatedGameTime.current, startDelay, beatmap.bpm);
+      spawnBlock(currentBeatExact);
       
       if (beatmapCompleted.current) {
         const activeBlocks = blocks.current.filter(b => !b.hit && !b.missed);
@@ -385,11 +386,10 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
       blocks.current.forEach(block => {
         if (block.hit || block.missed) return;
 
-        block.position.z += blockSpeed * dt;
-        
-        const totalDist = 0 - GAME_CONFIG.SPAWN_Z;
-        const currentDist = block.position.z - GAME_CONFIG.SPAWN_Z;
-        const t = Math.max(0, currentDist / totalDist);
+        // Derive Z directly from the master clock so frame drops / clamped dt
+        // never cause permanent drift on in-flight blocks.
+        block.position.z = getBlockZForBeat(block.targetBeat, currentBeatExact, beatZDistance);
+        const t = getApproachProgress(block.position.z);
 
         if (block.startPos && block.endPos) {
           const newPos = new THREE.Vector3().lerpVectors(block.startPos, block.endPos, t);
@@ -431,6 +431,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
           audio.playSound(150, 'sawtooth', 0.2);
           if (mesh) {
             sceneRefs.current.scene?.remove(mesh);
+            disposeObject3D(mesh);
             sceneRefs.current.blockMeshes.delete(block.id);
           }
         }
@@ -481,6 +482,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
 
             if (mesh) {
               sceneRefs.current.scene?.remove(mesh);
+              disposeObject3D(mesh);
               sceneRefs.current.blockMeshes.delete(block.id);
             }
           }
@@ -510,7 +512,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     if (sceneRefs.current.rightSaber) {
       prevRightBladePoints.current = getSaberBladePoints(sceneRefs.current.rightSaber, debugConfig.saberScale);
     }
-  }, [gameStatus, isPaused, debugConfig, calibration, audio, blockSpeed, stats, isGameActive, onGameOver, setGameStatus, beatmap, useAudioMaster, audioClock]);
+  }, [gameStatus, isPaused, debugConfig, calibration, audio, beatZDistance, startDelay, stats, isGameActive, onGameOver, setGameStatus, beatmap, timedNotes, useAudioMaster, isAudioPlaying, getAudioTime]);
 
   // Render loop
   const renderLoop = useCallback((time: number) => {
@@ -519,16 +521,26 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     requestRef.current = requestAnimationFrame(renderLoop);
   }, [update, threeScene]);
 
-  // Effects
+  // Apply debug config toggles & scales to scene objects
   useEffect(() => {
-    if (sceneRefs.current.leftSaber) sceneRefs.current.leftSaber.scale.setScalar(debugConfig.saberScale);
-    if (sceneRefs.current.rightSaber) sceneRefs.current.rightSaber.scale.setScalar(debugConfig.saberScale);
+    if (sceneRefs.current.leftSaber) {
+      sceneRefs.current.leftSaber.scale.setScalar(debugConfig.saberScale);
+      const hb = sceneRefs.current.leftSaber.getObjectByName('hitbox');
+      if (hb) hb.visible = debugConfig.showHitboxes;
+    }
+    if (sceneRefs.current.rightSaber) {
+      sceneRefs.current.rightSaber.scale.setScalar(debugConfig.saberScale);
+      const hb = sceneRefs.current.rightSaber.getObjectByName('hitbox');
+      if (hb) hb.visible = debugConfig.showHitboxes;
+    }
     if (sceneRefs.current.avatarGroup) sceneRefs.current.avatarGroup.visible = debugConfig.showAvatar;
     if (sceneRefs.current.leftTrail) sceneRefs.current.leftTrail.visible = debugConfig.showTrail;
     if (sceneRefs.current.rightTrail) sceneRefs.current.rightTrail.visible = debugConfig.showTrail;
     
     sceneRefs.current.blockMeshes.forEach((mesh) => {
       mesh.scale.setScalar(debugConfig.blockScale);
+      const hb = mesh.getObjectByName('hitbox');
+      if (hb) hb.visible = debugConfig.showBlockHitboxes;
     });
   }, [debugConfig, sceneRefs]);
 
@@ -540,19 +552,21 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     // Only init game when transitioning TO 'playing' status
     if (gameStatus === 'playing' && prevGameStatus.current !== 'playing') {
       gameInitialized.current = false;
-      // Initialize game state but don't start countdown yet (wait for camera)
+      // Initialize game state but don't start countdown yet (wait for camera & audio)
       initGame(false);
     }
     prevGameStatus.current = gameStatus;
   }, [gameStatus, initGame]);
 
-  // Start countdown when camera is READY (received first pose) and game is playing
+  // Start countdown when camera is READY (first pose received) AND audio (if any) is decoded.
+  const isAudioReady = !useAudioMaster || isAudioLoaded;
   useEffect(() => {
-    if (gameStatus === 'playing' && isPoseReady && !gameInitialized.current) {
+    if (gameStatus === 'playing' && isPoseReady && isAudioReady && !gameInitialized.current) {
       gameInitialized.current = true;
+      playbackPhaseRef.current = 'starting';
       startCountdown();
     }
-  }, [gameStatus, isPoseReady, startCountdown]);
+  }, [gameStatus, isPoseReady, isAudioReady, startCountdown]);
 
   useEffect(() => {
     if (gameStatus === 'playing' || gameStatus === 'calibration') {
@@ -597,88 +611,72 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     }
   }, [gameStatus, setGameStatus]);
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && gameStatus === 'playing') {
-        if (isPaused) {
-          handleResume();
-        } else {
-          handlePause();
-        }
-      }
-    };
-    
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [gameStatus, isPaused]);
-
   // Load the beatmap's audio file (if any) so the Web Audio master clock is ready.
+  // Depends only on beatmap.audioUrl and the stable loadAudio callback (never on isLoaded).
   useEffect(() => {
     if (!beatmap.audioUrl) return;
     // Resolve bare filenames against the app base (public/ assets live under it).
     const url = /^https?:\/\//.test(beatmap.audioUrl)
       ? beatmap.audioUrl
       : import.meta.env.BASE_URL + beatmap.audioUrl.replace(/^\//, '');
-    audioClock.load(url).catch((err) => {
+    loadAudio(url).catch((err) => {
       console.error('Audio load failed:', err);
     });
-  }, [beatmap.audioUrl, audioClock]);
+  }, [beatmap.audioUrl, loadAudio]);
 
   // Keep the music track's volume in sync with the global mute toggle.
   useEffect(() => {
-    audioClock.setVolume(audio.isMuted ? 0 : 1);
-  }, [audio.isMuted, audioClock]);
+    setAudioVolume(audio.isMuted ? 0 : 1);
+  }, [audio.isMuted, setAudioVolume]);
 
-  // Stop the music whenever we leave active play (game over, exit to menu, etc.).
+  // Stop music & cancel countdown whenever we leave active play (game over, calibration, exit).
   useEffect(() => {
-    if (useAudioMaster && gameStatus !== 'playing') {
-      audioClock.stop();
+    if (gameStatus !== 'playing') {
+      cancelCountdown();
+      playbackPhaseRef.current = 'idle';
+      if (useAudioMaster) {
+        stopAudio();
+      } else if (beatmap.youtubeId) {
+        youtube.pauseYouTube();
+      }
     }
-  }, [gameStatus, useAudioMaster, audioClock]);
+  }, [gameStatus, useAudioMaster, beatmap.youtubeId, cancelCountdown, stopAudio, youtube]);
 
-  // Web Audio sync - start the track (and thus the master clock) when countdown ends.
-  // Takes priority over YouTube: with a local file we get a drift-free hardware clock.
+  // Start or resume music when countdown finishes.
+  // Driven by `playbackPhaseRef` so Pause->Resume continues from pausedAt instead of
+  // rewinding to 0, and mid-song state changes (e.g. opening DebugMenu) are no-ops.
   useEffect(() => {
-    if (countdown === null && isGameActive.current && !isPaused && useAudioMaster) {
-      // Reset spawn refs; the audio clock itself becomes the source of game time.
+    if (gameStatus !== 'playing' || countdown !== null || !isGameActive.current || isPaused) {
+      return;
+    }
+
+    const phase = playbackPhaseRef.current;
+    if (phase === 'starting') {
+      playbackPhaseRef.current = 'running';
       accumulatedGameTime.current = 0;
       lastUpdateTime.current = performance.now();
       spawnedBeatIndex.current = 0;
-      nextSpawnTime.current = beatmap.startDelay ?? GAME_CONFIG.INITIAL_SPAWN_DELAY;
-      audioClock.play(0);
-    }
-  }, [countdown, isPaused, useAudioMaster, beatmap.startDelay, audioClock, isGameActive]);
+      beatmapCompleted.current = false;
 
-  // YouTube sync - start music when countdown ends
-  // Music should start immediately when game becomes active, blocks will arrive at HIT_Z after startDelay
-  // Also reset game time here to ensure consistent timing between first start and retry
-  useEffect(() => {
-    if (countdown === null && isGameActive.current && !isPaused && !useAudioMaster && beatmap.youtubeId) {
-      console.log('YouTube sync: playing video, startDelay =', startDelay);
-      // Reset ALL timing and spawn refs to ensure consistent start timing
-      accumulatedGameTime.current = 0;
+      if (useAudioMaster) {
+        playAudio(0);
+      } else if (beatmap.youtubeId) {
+        youtube.seekTo(0);
+        youtube.playYouTube();
+      }
+    } else if (phase === 'resuming') {
+      playbackPhaseRef.current = 'running';
       lastUpdateTime.current = performance.now();
-      spawnedBeatIndex.current = 0;
-      const currentStartDelay = beatmap.startDelay ?? GAME_CONFIG.INITIAL_SPAWN_DELAY;
-      nextSpawnTime.current = currentStartDelay;
-      // Seek to 0 and play - the startDelay in beatmap determines when first beat arrives at HIT_Z
-      youtube.seekTo(0);
-      youtube.playYouTube();
-    }
-  }, [countdown, isPaused, beatmap.youtubeId, beatmap.startDelay, youtube, isGameActive, startDelay]);
 
-  // Reset timing when countdown ends (for beatmaps with no music source)
-  useEffect(() => {
-    if (countdown === null && isGameActive.current && !isPaused && !beatmap.youtubeId && !useAudioMaster) {
-      // Reset ALL timing and spawn refs to ensure consistent start timing
-      accumulatedGameTime.current = 0;
-      lastUpdateTime.current = performance.now();
-      spawnedBeatIndex.current = 0;
-      const currentStartDelay = beatmap.startDelay ?? GAME_CONFIG.INITIAL_SPAWN_DELAY;
-      nextSpawnTime.current = currentStartDelay;
+      if (useAudioMaster) {
+        // Omit offset to resume from pausedAt recorded during pauseAudio().
+        playAudio();
+      } else if (beatmap.youtubeId) {
+        // Resume playback from current YouTube position without seeking to 0.
+        youtube.playYouTube();
+      }
     }
-  }, [countdown, isPaused, beatmap.youtubeId, beatmap.startDelay, isGameActive, useAudioMaster]);
+  }, [gameStatus, countdown, isPaused, useAudioMaster, beatmap.youtubeId, playAudio, youtube, isGameActive]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -694,26 +692,52 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   }, [stopPose]);
 
   // Handlers
-  const handlePause = () => {
+  const handlePause = useCallback(() => {
+    cancelCountdown();
     setIsPaused(true);
-    if (useAudioMaster) audioClock.pause();
-    else youtube.pauseYouTube();
-  };
+    if (playbackPhaseRef.current === 'running') {
+      playbackPhaseRef.current = 'paused';
+      if (useAudioMaster) pauseAudio();
+      else if (beatmap.youtubeId) youtube.pauseYouTube();
+    } else if (playbackPhaseRef.current === 'resuming') {
+      playbackPhaseRef.current = 'paused';
+    }
+  }, [cancelCountdown, setIsPaused, useAudioMaster, pauseAudio, beatmap.youtubeId, youtube]);
 
-  const handleResume = () => {
+  const handleResume = useCallback(() => {
     setIsPaused(false);
     // Reset lastUpdateTime to prevent large dt on resume
     lastUpdateTime.current = performance.now();
+    if (playbackPhaseRef.current === 'paused') {
+      playbackPhaseRef.current = 'resuming';
+    }
     startCountdown();
-  };
+  }, [setIsPaused, startCountdown]);
 
-  const handleRetry = () => {
+  const handleRetry = useCallback(() => {
+    cancelCountdown();
     setIsPaused(false);
-    if (useAudioMaster) audioClock.stop();
-    else youtube.restartYouTube();
-    // On retry, camera is already active, so start countdown immediately
-    initGame(true, GAME_CONFIG.RETRY_DELAY);
-  };
+    if (useAudioMaster) stopAudio();
+    else if (beatmap.youtubeId) youtube.restartYouTube();
+    // On retry, camera & audio are already ready, so start countdown immediately
+    initGame(true);
+  }, [cancelCountdown, setIsPaused, useAudioMaster, stopAudio, beatmap.youtubeId, youtube, initGame]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && gameStatus === 'playing') {
+        if (isPaused) {
+          handleResume();
+        } else {
+          handlePause();
+        }
+      }
+    };
+    
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [gameStatus, isPaused, handlePause, handleResume]);
 
   // Live audio-vs-game-clock drift for the debug readout (ms).
   // The music and the game clock are both anchored to 0 at countdown end, so they
@@ -725,21 +749,23 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     if (!isGameActive.current || isPaused) return null;
     const gameTimeSec = accumulatedGameTime.current / 1000;
     if (useAudioMaster) {
-      if (!audioClock.isPlaying()) return null;
-      return (audioClock.getTime() - gameTimeSec) * 1000;
+      if (!isAudioPlaying()) return null;
+      return (getAudioTime() - gameTimeSec) * 1000;
     }
     if (!beatmap.youtubeId) return null;
     const ytTime = youtube.getEstimatedTime();
     if (ytTime === null) return null;
     return (ytTime - gameTimeSec) * 1000;
-  }, [beatmap.youtubeId, isPaused, youtube, isGameActive, useAudioMaster, audioClock]);
+  }, [beatmap.youtubeId, isPaused, youtube, isGameActive, useAudioMaster, isAudioPlaying, getAudioTime]);
 
-  const handleExit = () => {
+  const handleExit = useCallback(() => {
     // Set flag to prevent camera restart during exit
     isExiting.current = true;
+    cancelCountdown();
 
     // Stop the music immediately so it doesn't bleed past the navigation delay.
-    if (useAudioMaster) audioClock.stop();
+    if (useAudioMaster) stopAudio();
+    else if (beatmap.youtubeId) youtube.pauseYouTube();
 
     // Stop pose detection and camera before navigating away
     console.log('handleExit: stopping pose detection...');
@@ -754,7 +780,11 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
         setGameStatus('beatmap-select');
       }
     }, 100);
-  };
+  }, [cancelCountdown, useAudioMaster, stopAudio, beatmap.youtubeId, youtube, stopPose, onExit, setGameStatus]);
+
+  const activeError = permissionError || (useAudioMaster ? audioLoadError : null);
+  const isWaitingForAudio = gameStatus === 'playing' && useAudioMaster && !isAudioLoaded && !audioLoadError;
+  const isWaitingForCamera = (isPoseInitializing || (isPoseActive && !isPoseReady)) && (gameStatus === 'playing' || gameStatus === 'calibration');
 
   return (
     <div className="relative w-full h-full bg-black overflow-hidden">
@@ -806,23 +836,31 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
         <CameraPreview cameraPreviewRef={cameraPreview.cameraPreviewRef} />
       )}
 
-      {/* Only load YouTube player after pose is ready */}
-      {gameStatus === 'playing' && beatmap.youtubeId && isPoseReady && (
+      {/* Only load YouTube player after pose is ready (and when not using Web Audio master) */}
+      {gameStatus === 'playing' && !useAudioMaster && beatmap.youtubeId && isPoseReady && (
         <YouTubePlayer beatmap={beatmap} youtubePlayerRef={youtube.youtubePlayerRef} />
       )}
 
-      {permissionError && <ErrorOverlay message={permissionError} />}
+      {activeError && <ErrorOverlay message={activeError} />}
       
-      {/* Camera initialization overlay - show while initializing OR while waiting for first pose */}
-      {(isPoseInitializing || (isPoseActive && !isPoseReady)) && (gameStatus === 'playing' || gameStatus === 'calibration') && (
+      {/* Initialization overlay - show while camera/pose or audio file is loading */}
+      {(isWaitingForCamera || isWaitingForAudio) && !activeError && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/80 backdrop-blur-sm">
           <div className="text-center">
             <div className="w-12 h-12 border-4 border-[#00f3ff] border-t-transparent rounded-full animate-spin mx-auto mb-4" />
             <p className="text-white font-mono text-lg">
-              {isPoseInitializing ? 'Initializing Camera...' : 'Detecting Pose...'}
+              {isPoseInitializing
+                ? 'Initializing Camera...'
+                : !isPoseReady
+                  ? 'Detecting Pose...'
+                  : 'Loading Audio...'}
             </p>
             <p className="text-gray-400 font-mono text-sm mt-2">
-              {isPoseInitializing ? 'Please allow camera access' : 'Please stand in view of the camera'}
+              {isPoseInitializing
+                ? 'Please allow camera access'
+                : !isPoseReady
+                  ? 'Please stand in view of the camera'
+                  : 'Decoding beatmap audio track'}
             </p>
           </div>
         </div>

@@ -90,35 +90,9 @@ export const useBeatmaps = (): UseBeatmapsResult => {
   const importBeatmap = useCallback(async (file: File): Promise<Beatmap> => {
     try {
       setError(null);
-      const beatmap = await beatmapStorage.importFromFile(file);
-      
-      // Check if ID conflicts with built-in beatmap
-      if (BUILT_IN_IDS.has(beatmap.id)) {
-        // Generate a new unique ID
-        const newId = `custom-${beatmap.id}-${Date.now()}`;
-        const rawBeatmap: RawBeatmap = {
-          id: newId,
-          title: beatmap.title,
-          artist: beatmap.artist,
-          bpm: beatmap.bpm,
-          difficulty: beatmap.difficulty,
-          difficultyRating: beatmap.difficultyRating,
-          youtubeId: beatmap.youtubeId,
-          audioUrl: beatmap.audioUrl,
-          startDelay: beatmap.startDelay,
-          data: beatmap.data,
-          notes: beatmap.notes,
-        };
-        
-        // Delete the conflicting one and save with new ID
-        await beatmapStorage.delete(beatmap.id);
-        await beatmapStorage.save(rawBeatmap);
-        
-        const newBeatmap = { ...beatmap, id: newId };
-        await loadBeatmaps();
-        return newBeatmap;
-      }
-      
+      const beatmap = await beatmapStorage.importFromFile(file, (id) =>
+        BUILT_IN_IDS.has(id) ? `custom-${id}-${Date.now()}` : id
+      );
       await loadBeatmaps();
       return beatmap;
     } catch (err) {

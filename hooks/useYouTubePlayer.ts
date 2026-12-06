@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, useEffect } from 'react';
+import React, { useRef, useCallback, useEffect, useMemo } from 'react';
 
 export interface UseYouTubePlayerReturn {
   youtubePlayerRef: React.RefObject<HTMLIFrameElement>;
@@ -60,6 +60,7 @@ export const useYouTubePlayer = (): UseYouTubePlayerReturn => {
   }, []);
 
   const pauseYouTube = useCallback(() => {
+    lastPosition.current = null;
     if (youtubePlayerRef.current?.contentWindow) {
       youtubePlayerRef.current.contentWindow.postMessage(
         JSON.stringify({ event: 'command', func: 'pauseVideo' }), '*'
@@ -78,6 +79,7 @@ export const useYouTubePlayer = (): UseYouTubePlayerReturn => {
   }, [startListening]);
 
   const seekTo = useCallback((seconds: number) => {
+    lastPosition.current = null;
     if (youtubePlayerRef.current?.contentWindow) {
       youtubePlayerRef.current.contentWindow.postMessage(
         JSON.stringify({ event: 'command', func: 'seekTo', args: [seconds, true] }), '*'
@@ -86,6 +88,7 @@ export const useYouTubePlayer = (): UseYouTubePlayerReturn => {
   }, []);
 
   const restartYouTube = useCallback(() => {
+    lastPosition.current = null;
     if (youtubePlayerRef.current?.contentWindow) {
       // Seek to beginning and pause, will auto-play when countdown ends
       youtubePlayerRef.current.contentWindow.postMessage(
@@ -97,12 +100,12 @@ export const useYouTubePlayer = (): UseYouTubePlayerReturn => {
     }
   }, []);
 
-  return {
+  return useMemo(() => ({
     youtubePlayerRef,
     pauseYouTube,
     playYouTube,
     restartYouTube,
     seekTo,
     getEstimatedTime,
-  };
+  }), [pauseYouTube, playYouTube, restartYouTube, seekTo, getEstimatedTime]);
 };

@@ -1,5 +1,26 @@
 import * as THREE from 'three';
 import { GAME_CONFIG } from '../constants';
+import { disposeObject3D } from './threeHelpers';
+
+// Shared geometry & color-keyed materials for particles (avoids per-hit GPU allocation/leaks)
+let sharedParticleGeo: THREE.BoxGeometry | null = null;
+const sharedParticleMats = new Map<number, THREE.MeshBasicMaterial>();
+
+const getParticleGeometry = (): THREE.BoxGeometry => {
+  if (!sharedParticleGeo) {
+    sharedParticleGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+  }
+  return sharedParticleGeo;
+};
+
+const getParticleMaterial = (color: number): THREE.MeshBasicMaterial => {
+  let mat = sharedParticleMats.get(color);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({ color });
+    sharedParticleMats.set(color, mat);
+  }
+  return mat;
+};
 
 export interface EffectRefs {
   particleMeshes: THREE.Group;
@@ -19,10 +40,10 @@ export const createExplosion = (
 ): void => {
   if (!refs.particleMeshes) return;
   
-  // 1. Particles
+  // 1. Particles (shared geometry & material; not disposed per particle)
   const count = 16;
-  const geometry = new THREE.BoxGeometry(0.1, 0.1, 0.1);
-  const material = new THREE.MeshBasicMaterial({ color: color });
+  const geometry = getParticleGeometry();
+  const material = getParticleMaterial(color);
 
   for (let i = 0; i < count; i++) {
     const mesh = new THREE.Mesh(geometry, material);
@@ -34,7 +55,7 @@ export const createExplosion = (
       (Math.random() - 0.5) * 12
     );
     
-    mesh.userData = { velocity, life: 1.0 };
+    mesh.userData = { velocity, life: 1.0, sharedResources: true };
     refs.particleMeshes.add(mesh);
   }
 
@@ -175,17 +196,18 @@ export const createDebris = (
   if (!debrisMeshes) return;
 
   const halfSize = GAME_CONFIG.BLOCK_SIZE / 2;
-  const geometry = new THREE.BoxGeometry(GAME_CONFIG.BLOCK_SIZE, halfSize, GAME_CONFIG.BLOCK_SIZE);
-  const material = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.8 });
-  const edges = new THREE.EdgesGeometry(geometry);
-  const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff });
 
   // Determine Cut Direction perpendicular to saber velocity
   let separationDir = new THREE.Vector3(-saberVelocity.y, saberVelocity.x, 0).normalize();
   if (separationDir.lengthSq() < 0.1) separationDir.set(0, 1, 0); 
 
-  // Create two halves
+  // Create two halves (each half owns its own geometry/materials so disposal is safe)
   for (let i = -1; i <= 1; i += 2) {
+    const geometry = new THREE.BoxGeometry(GAME_CONFIG.BLOCK_SIZE, halfSize, GAME_CONFIG.BLOCK_SIZE);
+    const material = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.8 });
+    const edges = new THREE.EdgesGeometry(geometry);
+    const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+
     const group = new THREE.Group();
     const mesh = new THREE.Mesh(geometry, material);
     const lines = new THREE.LineSegments(edges, lineMat);
@@ -228,6 +250,7 @@ export const updateParticles = (
     u.life -= dt * 2.5; 
     p.scale.setScalar(u.life);
     
+    // Shared geometry/material: remove only (do not dispose)
     if (u.life <= 0) particleMeshes.remove(p);
   }
 };
@@ -252,7 +275,10 @@ export const updateShockwaves = (
     u.life -= dt * 3;
     mat.opacity = u.life;
     
-    if (u.life <= 0) shockwaveMeshes.remove(s);
+    if (u.life <= 0) {
+      shockwaveMeshes.remove(s);
+      disposeObject3D(s);
+    }
   }
 };
 
@@ -282,9 +308,12 @@ export const updateSlashEffects = (
     slash.scale.setScalar(currentScale);
     
     // Fade out
-    mat.opacity = Math.max(0, Math.pow(u.life / u.maxLife, 0.5));
+    mat.opacity = Math.max(0, Math.pow(Math.max(0, u.life) / u.maxLife, 0.5));
     
-    if (u.life <= 0) slashEffects.remove(slash);
+    if (u.life <= 0) {
+      slashEffects.remove(slash);
+      disposeObject3D(slash);
+    }
   }
 };
 
@@ -320,11 +349,14 @@ export const updateDebris = (
       if ((child as THREE.Mesh).material) {
         const mat = (child as THREE.Mesh).material as THREE.MeshBasicMaterial | THREE.LineBasicMaterial;
         if (mat.opacity !== undefined) {
-          mat.opacity = u.life / GAME_CONFIG.DEBRIS_LIFE;
+          mat.opacity = Math.max(0, u.life / GAME_CONFIG.DEBRIS_LIFE);
         }
       }
     });
 
-    if (u.life <= 0) debrisMeshes.remove(d);
+    if (u.life <= 0) {
+      debrisMeshes.remove(d);
+      disposeObject3D(d);
+    }
   }
 };

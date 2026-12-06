@@ -4,6 +4,7 @@
  */
 
 import { Beatmap, BeatData, Note } from '../types';
+import { countNotes } from '../constants';
 
 const DB_NAME = 'NeonPulse';
 const DB_VERSION = 1;
@@ -23,22 +24,6 @@ export interface RawBeatmap {
   data: BeatData[][];
   notes?: Note[]; // Float-beat note list. When present, takes precedence over `data`.
 }
-
-// Helper to count notes in a beatmap
-const countNotes = (data: BeatData[][]): number => {
-  let count = 0;
-  for (const measure of data) {
-    for (const beat of measure) {
-      if (beat === null) continue;
-      if (Array.isArray(beat)) {
-        count += beat.length;
-      } else {
-        count += 1;
-      }
-    }
-  }
-  return count;
-};
 
 // Format seconds as "m:ss"
 const formatDuration = (totalSeconds: number): string => {
@@ -217,7 +202,7 @@ class BeatmapStorageService {
   /**
    * Import beatmap from JSON file
    */
-  async importFromFile(file: File): Promise<Beatmap> {
+  async importFromFile(file: File, resolveId?: (id: string) => string): Promise<Beatmap> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       
@@ -237,6 +222,10 @@ class BeatmapStorageService {
             throw new Error('Invalid beatmap format: must have notes or data');
           }
           if (!rawBeatmap.data) rawBeatmap.data = [];
+
+          if (resolveId) {
+            rawBeatmap.id = resolveId(rawBeatmap.id);
+          }
           
           // Save to IndexedDB
           await this.save(rawBeatmap);

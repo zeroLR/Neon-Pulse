@@ -4,6 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Neon Pulse</title>
+    <script>
+      (function () {
+        var redirect = sessionStorage.getItem('neon-pulse-redirect');
+        if (redirect) {
+          sessionStorage.removeItem('neon-pulse-redirect');
+          var target = new URL(redirect);
+          if (target.origin === window.location.origin) {
+            window.history.replaceState(null, '', target.pathname + target.search + target.hash);
+          }
+        }
+      })();
+    </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=Roboto+Mono:wght@400;700&display=swap" rel="stylesheet">
     <style>

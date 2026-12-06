@@ -9,7 +9,7 @@ import {
 import { Beatmap, BeatmapDifficulty, BeatData, BlockNote, SlashDirection, NoteGroup, SingleNote, BeatItem } from '../../types';
 import { TRACK_LAYOUT, DIRECTION_ARROWS, getTrackType, GAME_CONFIG, BEATMAPS, isNoteGroup, notesToMeasures } from '../../constants';
 import { beatmapStorage, processBeatmap, RawBeatmap } from '../../services/beatmapStorage';
-import { createBlockMesh } from '../../utils/threeHelpers';
+import { createBlockMesh, disposeObject3D } from '../../utils/threeHelpers';
 
 // Mobile panel types
 type MobilePanel = 'timeline' | 'metadata' | 'beatEditor';
@@ -55,7 +55,7 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
   const [difficultyRating, setDifficultyRating] = useState(initialBeatmap?.difficultyRating || 5);
   const [youtubeId, setYoutubeId] = useState(initialBeatmap?.youtubeId || '');
   const [audioUrl, setAudioUrl] = useState(initialBeatmap?.audioUrl || '');
-  const [startDelay, setStartDelay] = useState(initialBeatmap?.startDelay || 2000);
+  const [startDelay, setStartDelay] = useState(initialBeatmap?.startDelay ?? 2000);
   
   // For built-in beatmaps, always generate a new ID
   const [beatmapId] = useState(() => {
@@ -209,6 +209,7 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
     if (previewSceneRef.current) {
       previewBlocksRef.current.forEach(block => {
         previewSceneRef.current?.remove(block);
+        disposeObject3D(block);
       });
       previewBlocksRef.current = [];
     }
@@ -386,16 +387,18 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
       const dt = Math.min((time - lastTime) / 1000, 0.1);
       lastTime = time;
       
-      // Move existing blocks
-      previewBlocksRef.current.forEach((block, index) => {
+      // Move existing blocks (iterate backwards so removal never skips the next block)
+      for (let i = previewBlocksRef.current.length - 1; i >= 0; i--) {
+        const block = previewBlocksRef.current[i];
         block.position.z += blockSpeed * dt;
         
         // Remove blocks past despawn
         if (block.position.z > 15) {
           scene.remove(block);
-          previewBlocksRef.current.splice(index, 1);
+          disposeObject3D(block);
+          previewBlocksRef.current.splice(i, 1);
         }
-      });
+      }
       
       renderer.render(scene, camera);
       previewAnimationRef.current = requestAnimationFrame(animate);
@@ -879,6 +882,7 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
       difficulty,
       difficultyRating,
       youtubeId: youtubeId || undefined,
+      audioUrl: audioUrl || undefined,
       startDelay,
       data: measures,
     };
@@ -933,7 +937,7 @@ const BeatmapEditor: React.FC<BeatmapEditorProps> = ({ onBack, initialBeatmap })
       setDifficultyRating(raw.difficultyRating || 5);
       setYoutubeId(raw.youtubeId || '');
       setAudioUrl(raw.audioUrl || '');
-      setStartDelay(raw.startDelay || 2000);
+      setStartDelay(raw.startDelay ?? 2000);
       setMeasures(deriveMeasures(raw as unknown as Beatmap));
       setSelectedMeasure(0);
       setSelectedBeat(0);
