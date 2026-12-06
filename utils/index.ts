@@ -37,4 +37,7 @@ export {
   getBeatZDistance,
   getBlockZForBeat,
   getApproachProgress,
+  stepSoftPllClock,
+  DEFAULT_SOFT_PLL_CONFIG,
 } from './timing';
+export type { SoftPllConfig } from './timing';

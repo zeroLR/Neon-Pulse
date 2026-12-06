@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Settings, Shield, Activity, Box, RefreshCw, Square, User, Sliders, Sparkles, Camera, Timer, Compass } from 'lucide-react';
 import { DebugConfig } from '../../types';
+import { GAME_CONFIG } from '../../constants';
 
 interface DebugMenuProps {
   config: DebugConfig;
@@ -11,17 +12,28 @@ interface DebugMenuProps {
   setIsOpen: (open: boolean) => void;
   /** Returns current audio-vs-game-clock drift in ms, or null if unavailable. */
   getAudioDrift?: () => number | null;
+  /** Returns a short status string for the active sync mode (e.g. "YouTube PLL · Playing"). */
+  getSyncStatus?: () => string;
 }
 
 // Live readout of the drift between the music position and the game clock.
 // Polls on an interval (the values live in refs, outside React state).
-const AudioDriftReadout: React.FC<{ getAudioDrift: () => number | null }> = ({ getAudioDrift }) => {
+const AudioDriftReadout: React.FC<{
+  getAudioDrift: () => number | null;
+  getSyncStatus?: () => string;
+}> = ({ getAudioDrift, getSyncStatus }) => {
   const [drift, setDrift] = useState<number | null>(null);
+  const [syncStatus, setSyncStatus] = useState<string>('');
 
   useEffect(() => {
-    const i = setInterval(() => setDrift(getAudioDrift()), 200);
+    const update = () => {
+      setDrift(getAudioDrift());
+      if (getSyncStatus) setSyncStatus(getSyncStatus());
+    };
+    update();
+    const i = setInterval(update, 200);
     return () => clearInterval(i);
-  }, [getAudioDrift]);
+  }, [getAudioDrift, getSyncStatus]);
 
   const abs = drift === null ? 0 : Math.abs(drift);
   const color =
@@ -38,12 +50,23 @@ const AudioDriftReadout: React.FC<{ getAudioDrift: () => number | null }> = ({ g
           {drift === null ? '—' : `${drift > 0 ? '+' : ''}${drift.toFixed(0)} ms`}
         </span>
       </div>
-      <div className="text-[10px] text-gray-600">music − game clock</div>
+      <div className="flex justify-between text-[10px] text-gray-500 font-mono">
+        <span>music − game clock</span>
+        {syncStatus && <span className="text-cyan-400/80">{syncStatus}</span>}
+      </div>
     </div>
   );
 };
 
-const DebugMenu: React.FC<DebugMenuProps> = ({ config, onConfigChange, onRecalibrate, isOpen, setIsOpen, getAudioDrift }) => {
+const DebugMenu: React.FC<DebugMenuProps> = ({
+  config,
+  onConfigChange,
+  onRecalibrate,
+  isOpen,
+  setIsOpen,
+  getAudioDrift,
+  getSyncStatus,
+}) => {
   const toggle = (key: keyof DebugConfig) => {
     onConfigChange({ ...config, [key]: !config[key] });
   };
@@ -160,12 +183,43 @@ const DebugMenu: React.FC<DebugMenuProps> = ({ config, onConfigChange, onRecalib
                 <span className="text-[10px] font-mono">{config.showBlockHitboxes ? 'ON' : 'OFF'}</span>
             </button>
 
+            <div className="h-px bg-gray-700 my-2"></div>
+            <h3 className="text-xs font-mono uppercase text-gray-500 tracking-widest mb-2">Audio Sync</h3>
+
+            <div className="space-y-1 p-2 bg-white/5 rounded">
+                <div className="flex justify-between items-center text-xs text-gray-400">
+                    <span className="flex items-center gap-2"><Sliders size={12}/> Audio Offset</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[#00f3ff]">
+                        {config.audioOffsetMs > 0 ? '+' : ''}{config.audioOffsetMs} ms
+                      </span>
+                      {config.audioOffsetMs !== 0 && (
+                        <button
+                          onClick={() => handleSliderChange('audioOffsetMs', 0)}
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-gray-300 hover:text-white"
+                          title="Reset to 0 ms"
+                        >
+                          0
+                        </button>
+                      )}
+                    </div>
+                </div>
+                <input 
+                    type="range" 
+                    min={GAME_CONFIG.AUDIO_OFFSET.MIN_MS}
+                    max={GAME_CONFIG.AUDIO_OFFSET.MAX_MS}
+                    step={GAME_CONFIG.AUDIO_OFFSET.STEP_MS}
+                    value={config.audioOffsetMs}
+                    onChange={(e) => handleSliderChange('audioOffsetMs', parseInt(e.target.value, 10))}
+                    className="w-full h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-[#00f3ff]"
+                />
+                <div className="text-[10px] text-gray-500">
+                  + blocks later (BT / YT lag) · − earlier
+                </div>
+            </div>
+
             {getAudioDrift && (
-              <>
-                <div className="h-px bg-gray-700 my-2"></div>
-                <h3 className="text-xs font-mono uppercase text-gray-500 tracking-widest mb-2">Audio Sync</h3>
-                <AudioDriftReadout getAudioDrift={getAudioDrift} />
-              </>
+              <AudioDriftReadout getAudioDrift={getAudioDrift} getSyncStatus={getSyncStatus} />
             )}
 
             <div className="h-px bg-gray-700 my-2"></div>

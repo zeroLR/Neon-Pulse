@@ -247,3 +247,76 @@ describe('Directional slash validation (checkSlashDirection)', () => {
     threeHelpers.disposeObject3D(anyBlock);
   });
 });
+
+describe('YouTube Soft PLL clock & Global Audio Offset', () => {
+  it('ignores tiny IPC jitter inside the ±15ms deadband', () => {
+    const dt = 1 / 60;
+    const current = 1000;
+    const predicted = current + dt * 1000;
+    // +10ms and -10ms jitter should leave predicted untouched
+    assert.equal(timing.stepSoftPllClock(current, dt, predicted + 10), predicted);
+    assert.equal(timing.stepSoftPllClock(current, dt, predicted - 10), predicted);
+  });
+
+  it('smoothly pulls moderate positive and negative drift into the deadband without moving backwards', () => {
+    const dt = 1 / 60;
+
+    // Positive drift (+120ms: YouTube ahead of game clock)
+    let gameMs = 5000;
+    let ytMs = 5120;
+    for (let f = 0; f < 45; f++) { // 0.75s
+      ytMs += dt * 1000;
+      const next = timing.stepSoftPllClock(gameMs, dt, ytMs);
+      assert.ok(next >= gameMs, 'clock must advance monotonically');
+      gameMs = next;
+    }
+    assert.ok(Math.abs(ytMs - gameMs) <= 15, `expected residual drift <= 15ms, got ${ytMs - gameMs}`);
+
+    // Negative drift (-180ms: game clock ahead of YouTube)
+    gameMs = 5180;
+    ytMs = 5000;
+    for (let f = 0; f < 45; f++) {
+      ytMs += dt * 1000;
+      const next = timing.stepSoftPllClock(gameMs, dt, ytMs);
+      assert.ok(next >= gameMs, 'clock must never step backwards during smooth pull-in');
+      gameMs = next;
+    }
+    assert.ok(Math.abs(ytMs - gameMs) <= 15, `expected residual drift <= 15ms, got ${ytMs - gameMs}`);
+  });
+
+  it('hard-snaps immediately when drift >= 250ms (startup delay / buffering recovery)', () => {
+    const dt = 1 / 60;
+    const snapped = timing.stepSoftPllClock(0, dt, 600);
+    assert.equal(snapped, 600);
+
+    const snappedBack = timing.stepSoftPllClock(5000, dt, 4000);
+    assert.equal(snappedBack, 4000);
+  });
+
+  it('free-runs by dt when external telemetry is null', () => {
+    const next = timing.stepSoftPllClock(2000, 0.02, null);
+    assert.equal(next, 2020);
+  });
+
+  it('shifts exact hit arrival timestamp by global audioOffsetMs', () => {
+    const bpm = 120; // 500ms/beat
+    const startDelay = 1000;
+    const noteBeat = 8; // base arrival: 1000 + 4000 = 5000ms
+
+    // +120ms offset (Bluetooth/YT audio latency): block hits z=0 at 5120ms
+    const btOffset = 120;
+    const zAt5120 = timing.getBlockZForBeat(
+      noteBeat,
+      timing.getCurrentBeat(5120, startDelay + btOffset, bpm)
+    );
+    assert.ok(Math.abs(zAt5120) < 1e-9);
+
+    // -50ms offset: block hits z=0 at 4950ms
+    const earlyOffset = -50;
+    const zAt4950 = timing.getBlockZForBeat(
+      noteBeat,
+      timing.getCurrentBeat(4950, startDelay + earlyOffset, bpm)
+    );
+    assert.ok(Math.abs(zAt4950) < 1e-9);
+  });
+});

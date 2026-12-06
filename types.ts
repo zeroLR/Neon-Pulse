@@ -155,4 +155,5 @@ export interface DebugConfig {
   showTrail: boolean;
   showCameraPreview: boolean;
   checkDirection: boolean;
+  audioOffsetMs: number;
 }

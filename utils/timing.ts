@@ -50,3 +50,55 @@ export const getApproachProgress = (
   if (totalDist === 0) return 1;
   return Math.max(0, (z - spawnZ) / totalDist);
 };
+
+export interface SoftPllConfig {
+  deadbandMs: number;
+  snapThresholdMs: number;
+  correctionRate: number;
+}
+
+export const DEFAULT_SOFT_PLL_CONFIG: SoftPllConfig = {
+  deadbandMs: GAME_CONFIG.YOUTUBE_SYNC.DEADBAND_MS,
+  snapThresholdMs: GAME_CONFIG.YOUTUBE_SYNC.SNAP_THRESHOLD_MS,
+  correctionRate: GAME_CONFIG.YOUTUBE_SYNC.CORRECTION_RATE,
+};
+
+/**
+ * Advance a game clock (ms) by `dtSec` and smoothly phase-lock it to an external
+ * reference clock (such as YouTube's `getEstimatedTime() * 1000`):
+ * - Within ±deadbandMs: keep predicted time (prevents IPC micro-jitter).
+ * - Between deadbandMs and snapThresholdMs: smoothly pull toward reference using
+ *   frame-rate-independent exponential convergence (never steps backwards).
+ * - At/above snapThresholdMs: snap immediately (recovers from buffering/seeks/startup).
+ * - When externalTimeMs is null: free-run using `dtSec`.
+ */
+export const stepSoftPllClock = (
+  currentGameTimeMs: number,
+  dtSec: number,
+  externalTimeMs: number | null,
+  config: SoftPllConfig = DEFAULT_SOFT_PLL_CONFIG
+): number => {
+  const safeDt = Math.max(0, dtSec);
+  const predictedMs = currentGameTimeMs + safeDt * 1000;
+
+  if (externalTimeMs === null || !Number.isFinite(externalTimeMs)) {
+    return predictedMs;
+  }
+
+  const driftMs = externalTimeMs - predictedMs;
+  const absDrift = Math.abs(driftMs);
+
+  if (absDrift <= config.deadbandMs) {
+    return predictedMs;
+  }
+
+  if (absDrift >= config.snapThresholdMs) {
+    return Math.max(0, externalTimeMs);
+  }
+
+  // Frame-rate-independent exponential pull-in; clamp >= currentGameTimeMs so
+  // blocks never visibly jitter backwards when absorbing moderate negative drift.
+  const alpha = 1 - Math.exp(-safeDt * config.correctionRate);
+  const correctedMs = predictedMs + driftMs * alpha;
+  return Math.max(currentGameTimeMs, correctedMs);
+};

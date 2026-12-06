@@ -56,6 +56,22 @@ export const GAME_CONFIG = {
     MAX_ANGLE_DEG: 60, // Allowed angular tolerance (±60°) from target arrow direction
     MIN_SPEED: 1.5,    // Minimum 2D saber velocity (world units/sec) for directional cuts
   },
+
+  // YouTube Soft-PLL Clock Synchronization
+  YOUTUBE_SYNC: {
+    DEADBAND_MS: 15,         // Ignore tiny IPC jitter within ±15ms
+    SNAP_THRESHOLD_MS: 250,  // Hard-snap when drift >= 250ms (startup, seek, stall)
+    CORRECTION_RATE: 4.5,    // Exponential pull-in rate (1/sec); ~68% absorbed in 250ms
+    START_FALLBACK_MS: 2500, // Fallback to free-running dt if iframe telemetry never arrives
+  },
+
+  // Global Audio Offset Calibration (persisted in localStorage)
+  AUDIO_OFFSET: {
+    MIN_MS: -250,
+    MAX_MS: 250,
+    STEP_MS: 5,
+    STORAGE_KEY: 'neon-pulse-audio-offset-ms',
+  },
   
   // Block Spawn
   SPAWN: {

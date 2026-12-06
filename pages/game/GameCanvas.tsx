@@ -14,6 +14,7 @@ import {
   useAudioClock,
   usePoseTracking
 } from '../../hooks';
+import { YT_PLAYER_STATE } from '../../hooks/useYouTubePlayer';
 
 // Utils
 import { 
@@ -28,6 +29,7 @@ import {
   getBeatZDistance,
   getBlockZForBeat,
   getApproachProgress,
+  stepSoftPllClock,
 } from '../../utils/timing';
 import { 
   checkSlashDirection,
@@ -70,6 +72,24 @@ interface GameCanvasProps {
   onExit?: () => void;
   beatmap: Beatmap;
 }
+
+const YouTubeBufferingBanner: React.FC<{ isBuffering: () => boolean }> = ({ isBuffering }) => {
+  const [visible, setVisible] = React.useState(false);
+
+  useEffect(() => {
+    const i = setInterval(() => setVisible(isBuffering()), 150);
+    return () => clearInterval(i);
+  }, [isBuffering]);
+
+  if (!visible) return null;
+
+  return (
+    <div className="absolute top-24 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-1.5 rounded-full bg-black/80 border border-cyan-500/50 text-cyan-300 text-xs font-mono flex items-center gap-2">
+      <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+      Syncing YouTube audio…
+    </div>
+  );
+};
 
 const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({ 
   onGameOver, 
@@ -126,6 +146,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     loadError: audioLoadError,
   } = audioClock;
   const useAudioMaster = !!beatmap.audioUrl;
+  const useYouTubeSync = !useAudioMaster && !!beatmap.youtubeId;
 
   // Audio
   const audio = useAudio();
@@ -158,8 +179,9 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
   // Z distance a block travels per beat (SPAWN_Z -> HIT_Z)
   const beatZDistance = getBeatZDistance();
   
-  // Start delay: use beatmap's startDelay or default
+  // Start delay: beatmap startDelay + user's global audio offset calibration (ms)
   const startDelay = beatmap.startDelay ?? GAME_CONFIG.INITIAL_SPAWN_DELAY;
+  const effectiveStartDelay = startDelay + debugConfig.audioOffsetMs;
 
   // Flattened, beat-sorted notes - the single representation the spawner reads.
   // Works for both the float-beat `notes` format and the legacy measure/beat `data`.
@@ -328,6 +350,19 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
         // position each frame instead of accumulating deltas. Frame drops no
         // longer cause drift - a late frame just reads the correct position.
         accumulatedGameTime.current = getAudioTime() * 1000;
+      } else if (useYouTubeSync) {
+        // Freeze game clock during startup/mid-song YouTube buffering so blocks
+        // wait in sync instead of running ahead of the video; while PLAYING,
+        // phase-lock smoothly via Soft PLL to eliminate startup & long-term drift.
+        if (!youtube.shouldHoldClock()) {
+          const ytTimeSec = youtube.getEstimatedTime();
+          const ytTimeMs = ytTimeSec !== null ? ytTimeSec * 1000 : null;
+          accumulatedGameTime.current = stepSoftPllClock(
+            accumulatedGameTime.current,
+            dt,
+            ytTimeMs
+          );
+        }
       } else {
         accumulatedGameTime.current += dt * 1000; // Convert to ms
       }
@@ -401,7 +436,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
 
     // Gameplay
     if (gameStatus === 'playing' && !isPaused && isGameActive.current) {
-      const currentBeatExact = getCurrentBeat(accumulatedGameTime.current, startDelay, beatmap.bpm);
+      const currentBeatExact = getCurrentBeat(accumulatedGameTime.current, effectiveStartDelay, beatmap.bpm);
       spawnBlock(currentBeatExact);
       
       if (beatmapCompleted.current) {
@@ -549,7 +584,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     if (sceneRefs.current.rightSaber) {
       prevRightBladePoints.current = getSaberBladePoints(sceneRefs.current.rightSaber, debugConfig.saberScale);
     }
-  }, [gameStatus, isPaused, debugConfig, calibration, audio, beatZDistance, startDelay, stats, isGameActive, onGameOver, setGameStatus, beatmap, timedNotes, useAudioMaster, isAudioPlaying, getAudioTime]);
+  }, [gameStatus, isPaused, debugConfig, calibration, audio, beatZDistance, effectiveStartDelay, stats, isGameActive, onGameOver, setGameStatus, beatmap, timedNotes, useAudioMaster, useYouTubeSync, youtube, isAudioPlaying, getAudioTime]);
 
   // Render loop
   const renderLoop = useCallback((time: number) => {
@@ -795,6 +830,35 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
     return (ytTime - gameTimeSec) * 1000;
   }, [beatmap.youtubeId, isPaused, youtube, isGameActive, useAudioMaster, isAudioPlaying, getAudioTime]);
 
+  const getSyncStatus = useCallback((): string => {
+    if (useAudioMaster) {
+      return isAudioPlaying() ? 'Web Audio · Locked' : 'Web Audio';
+    }
+    if (useYouTubeSync) {
+      if (!youtube.hasTelemetry()) {
+        return youtube.shouldHoldClock() ? 'YT · Waiting…' : 'YT · Free Clock';
+      }
+      const st = youtube.getPlayerState();
+      if (st === YT_PLAYER_STATE.PLAYING) return 'YT PLL · Playing';
+      if (st === YT_PLAYER_STATE.BUFFERING) return 'YT · Buffering…';
+      if (st === YT_PLAYER_STATE.PAUSED) return 'YT · Paused';
+      if (st === YT_PLAYER_STATE.ENDED) return 'YT · Ended';
+      return 'YT · Starting…';
+    }
+    return 'Free Clock';
+  }, [useAudioMaster, isAudioPlaying, useYouTubeSync, youtube]);
+
+  const isYouTubeBuffering = useCallback((): boolean => {
+    return (
+      useYouTubeSync &&
+      gameStatus === 'playing' &&
+      !isPaused &&
+      isGameActive.current &&
+      countdown === null &&
+      youtube.shouldHoldClock()
+    );
+  }, [useYouTubeSync, gameStatus, isPaused, isGameActive, countdown, youtube]);
+
   const handleExit = useCallback(() => {
     // Set flag to prevent camera restart during exit
     isExiting.current = true;
@@ -839,6 +903,7 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
         isOpen={isDebugOpen}
         setIsOpen={setIsDebugOpen}
         getAudioDrift={getAudioDrift}
+        getSyncStatus={getSyncStatus}
       />
 
       {gameStatus === 'calibration' && (
@@ -850,6 +915,8 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
       )}
 
       {countdown !== null && <CountdownOverlay countdown={countdown} />}
+
+      {useYouTubeSync && <YouTubeBufferingBanner isBuffering={isYouTubeBuffering} />}
 
       {isPaused && (
         <PauseMenu 
@@ -875,7 +942,11 @@ const GameCanvas = forwardRef<GameCanvasHandle, GameCanvasProps>(({
 
       {/* Only load YouTube player after pose is ready (and when not using Web Audio master) */}
       {gameStatus === 'playing' && !useAudioMaster && beatmap.youtubeId && isPoseReady && (
-        <YouTubePlayer beatmap={beatmap} youtubePlayerRef={youtube.youtubePlayerRef} />
+        <YouTubePlayer
+          beatmap={beatmap}
+          youtubePlayerRef={youtube.youtubePlayerRef}
+          onLoad={youtube.startListening}
+        />
       )}
 
       {activeError && <ErrorOverlay message={activeError} />}

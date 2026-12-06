@@ -55,8 +55,27 @@ export const useGameState = (): GameStateAPI => {
   const currentMeasure = useRef<number>(0);
   const currentBeat = useRef<number>(0);
   
+  // Load persisted global audio offset (ms)
+  const loadSavedAudioOffset = (): number => {
+    try {
+      const raw = localStorage.getItem(GAME_CONFIG.AUDIO_OFFSET.STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          return Math.max(
+            GAME_CONFIG.AUDIO_OFFSET.MIN_MS,
+            Math.min(GAME_CONFIG.AUDIO_OFFSET.MAX_MS, parsed)
+          );
+        }
+      }
+    } catch {
+      /* ignore storage errors in restricted environments */
+    }
+    return 0;
+  };
+
   // Debug Configuration
-  const [debugConfig, setDebugConfig] = useState<DebugConfig>({
+  const [debugConfig, setDebugConfig] = useState<DebugConfig>(() => ({
     godMode: false,
     showNodes: false,
     showHitboxes: false,
@@ -67,7 +86,16 @@ export const useGameState = (): GameStateAPI => {
     showTrail: GAME_CONFIG.DEFAULT_SHOW_TRAIL,
     showCameraPreview: GAME_CONFIG.DEFAULT_SHOW_CAMERA_PREVIEW,
     checkDirection: true,
-  });
+    audioOffsetMs: loadSavedAudioOffset(),
+  }));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(GAME_CONFIG.AUDIO_OFFSET.STORAGE_KEY, String(debugConfig.audioOffsetMs));
+    } catch {
+      /* noop */
+    }
+  }, [debugConfig.audioOffsetMs]);
   const [isDebugOpen, setIsDebugOpen] = useState(false);
 
   // Reset stats
